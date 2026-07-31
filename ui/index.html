@@ -56,13 +56,24 @@
       <section class="deck-panel">
         <div class="panel-head deck-head">
           <h2>Shortcut Deck</h2>
-          <label class="toggle" title="Enable or pause global hotkeys">
-            <input type="checkbox" id="enabledToggle" checked />
-            <span class="toggle-track">
-              <span class="toggle-thumb"></span>
-            </span>
-            <span class="toggle-label" id="toggleLabel">Armed</span>
-          </label>
+          <div class="deck-head-actions">
+            <label class="toggle" title="Enable or pause global hotkeys">
+              <input type="checkbox" id="enabledToggle" checked />
+              <span class="toggle-track">
+                <span class="toggle-thumb"></span>
+              </span>
+              <span class="toggle-label" id="toggleLabel">Armed</span>
+            </label>
+          </div>
+        </div>
+        <div class="page-nav" aria-label="Shortcut pages">
+          <button type="button" class="page-nav-btn" id="pagePrevBtn" aria-label="Previous page">
+            <img src="chevron-left.svg" class="page-nav-icon" alt="" draggable="false" />
+          </button>
+          <div class="page-nav-spacer" aria-hidden="true"></div>
+          <button type="button" class="page-nav-btn" id="pageNextBtn" aria-label="Next page">
+            <img src="chevron-right.svg" class="page-nav-icon" alt="" draggable="false" />
+          </button>
         </div>
         <div class="deck" id="deck" role="list"></div>
         <p class="deck-foot">
@@ -76,17 +87,29 @@
           <div>
             <h2 id="editorTitle">Select a key</h2>
           </div>
-          <div class="key-combo editor-keys" id="editorShortcut" data-key="" aria-label="Shortcut">
-            <span class="key-badge mod">Ctrl</span>
-            <span class="key-badge mod">Alt</span>
-            <span class="key-badge letter" id="editorKeyLetter">—</span>
-          </div>
+          <label class="toggle" title="Enable or pause this shortcut">
+            <input type="checkbox" id="editorArmedToggle" />
+            <span class="toggle-track">
+              <span class="toggle-thumb"></span>
+            </span>
+            <span class="toggle-label" id="editorArmedLabel">Armed</span>
+          </label>
         </div>
 
-        <label class="field">
-          <span class="field-label">List Name</span>
-          <input type="text" id="labelInput" maxlength="40" disabled />
-        </label>
+        <div class="field-row-two">
+          <label class="field field-half">
+            <span class="field-label">List Name</span>
+            <input type="text" id="labelInput" maxlength="40" disabled />
+          </label>
+
+          <label class="field field-half">
+            <span class="field-label">Shortcut</span>
+            <button type="button" id="shortcutFieldBtn" class="shortcut-field-btn" disabled>
+              <span id="shortcutFieldBadges" class="key-combo shortcut-field-badges" aria-label="Shortcut"></span>
+            </button>
+            <input type="text" id="shortcutInput" maxlength="48" autocomplete="off" spellcheck="false" hidden />
+          </label>
+        </div>
 
         <div class="field grow">
           <span class="field-row">
@@ -108,6 +131,7 @@
         </div>
 
         <div class="editor-actions">
+          <button type="button" class="btn ghost" id="deleteShortcutBtn" disabled>Delete</button>
           <button type="button" class="btn ghost" id="previewBtn" disabled>Preview</button>
           <button type="button" class="btn primary" id="saveBtn" disabled>Save</button>
         </div>
@@ -171,6 +195,103 @@
       </div>
       <footer class="modal-actions">
         <button type="button" class="btn primary" id="errorModalOk">OK</button>
+      </footer>
+    </div>
+  </div>
+
+  <div class="modal-root" id="deleteModal" hidden>
+    <div class="modal-backdrop" data-close-delete="cancel"></div>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+      <header class="modal-head">
+        <h2 id="deleteModalTitle">Delete Shortcut</h2>
+        <button type="button" class="modal-close" id="deleteModalClose" aria-label="Close">
+          <img class="chrome-icon" src="x.svg" width="10" height="10" alt="" draggable="false" />
+        </button>
+      </header>
+      <div class="modal-body">
+        <p class="modal-lead">Delete this shortcut and clear its list?</p>
+      </div>
+      <footer class="modal-actions">
+        <button type="button" class="btn ghost" id="deleteCancelBtn">Cancel</button>
+        <button type="button" class="btn primary" id="deleteConfirmBtn">Delete</button>
+      </footer>
+    </div>
+  </div>
+
+  <div class="modal-root" id="whatsNewModal" hidden>
+    <div class="modal-backdrop" data-close-whats-new="1"></div>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="whatsNewTitle">
+      <header class="modal-head">
+        <h2 id="whatsNewTitle">What’s New</h2>
+        <button type="button" class="modal-close" id="whatsNewClose" aria-label="Close">
+          <img class="chrome-icon" src="x.svg" width="10" height="10" alt="" draggable="false" />
+        </button>
+      </header>
+      <div class="modal-body">
+        <p class="modal-lead">New in this version:</p>
+        <ul class="whats-new-list">
+          <li>Create many more shortcuts than the previous limit of 10 slots.</li>
+          <li>Customize your shortcuts by choosing your own key combinations.</li>
+        </ul>
+        <label class="whats-new-optout" for="whatsNewDontShow">
+          <input type="checkbox" id="whatsNewDontShow" />
+          <span class="optout-box" aria-hidden="true"></span>
+          <span class="optout-text">Don’t show this again</span>
+        </label>
+      </div>
+      <footer class="modal-actions">
+        <button type="button" class="btn primary" id="whatsNewDone">Got it</button>
+      </footer>
+    </div>
+  </div>
+
+  <div class="modal-root" id="shortcutHelpModal" hidden>
+    <div class="modal-backdrop" data-close-shortcut-help="1"></div>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="shortcutHelpTitle">
+      <header class="modal-head">
+        <h2 id="shortcutHelpTitle">Type Your Shortcut</h2>
+        <button type="button" class="modal-close" id="shortcutHelpClose" aria-label="Close">
+          <img class="chrome-icon" src="x.svg" width="10" height="10" alt="" draggable="false" />
+        </button>
+      </header>
+      <div class="modal-body">
+        <p class="modal-lead">Build your shortcuts using:</p>
+
+        <div class="shortcut-build-layout" aria-label="Shortcut format">
+          <div class="shortcut-build-col shortcut-build-col-left">
+            <p class="shortcut-help-title">Modifier Keys</p>
+            <div class="shortcut-help-grid" aria-label="Modifier key examples">
+              <span class="key-badge mod">Ctrl</span>
+              <span class="key-badge mod">Alt</span>
+              <span class="key-badge mod">Shift</span>
+            </div>
+            <p class="shortcut-help-note">You can use up to 3</p>
+          </div>
+
+          <div class="shortcut-build-plus" aria-hidden="true">+</div>
+
+          <div class="shortcut-build-col shortcut-build-col-right">
+            <p class="shortcut-help-title">Main Key</p>
+            <div class="shortcut-help-grid" aria-label="Main key examples">
+              <span class="key-badge letter">A-Z</span>
+              <span class="key-badge letter">0-9</span>
+              <span class="key-badge letter">F1-F24</span>
+            </div>
+            <p class="shortcut-help-note">You must use only one</p>
+          </div>
+        </div>
+
+        <div class="shortcut-capture" aria-live="polite">
+          <p class="shortcut-help-title" id="shortcutCaptureStatus">Press your keys now…</p>
+          <div class="key-combo shortcut-capture-badges" id="shortcutCaptureBadges">
+            <span class="key-badge letter">—</span>
+          </div>
+          <p class="shortcut-capture-feedback" id="shortcutCaptureFeedback" aria-live="polite">&nbsp;</p>
+        </div>
+      </div>
+      <footer class="modal-actions">
+        <button type="button" class="btn ghost" id="shortcutHelpCancel">Cancel</button>
+        <button type="button" class="btn primary modal-save-shortcut" id="shortcutHelpSave" disabled>Save</button>
       </footer>
     </div>
   </div>

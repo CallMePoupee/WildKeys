@@ -11,10 +11,12 @@ Because WildKeys works independently of the target application, it can be be use
 ## How It Works
 
 1. Create one or more text files containing your wildcard entries, with one entry per line.
-2. Assign each file to a global hotkey.
-3. Place the cursor anywhere text can be entered.
-4. Press the assigned hotkey.
-5. WildKeys inserts a randomly selected line from the associated text file.
+2. Create one or more pages in the left panel, then add shortcuts to each page.
+3. Assign each list to a global hotkey.
+   - Shortcuts are fully customizable (for example: `Ctrl+Shift+1`, `Alt+F2`, `Ctrl+Alt+Q`).
+4. Place the cursor anywhere text can be entered.
+5. Press the assigned hotkey.
+6. WildKeys inserts a randomly selected line from the associated text file.
 
 ## Installation
 

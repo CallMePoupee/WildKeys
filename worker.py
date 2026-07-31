@@ -16,7 +16,7 @@ if str(_ROOT) not in sys.path:
 
 from hotkeys import HotkeyEngine  # noqa: E402
 from paths import data_dir  # noqa: E402
-from storage import HOTKEY_STATUS, Store, write_status  # noqa: E402
+from storage import Store, hotkey_status_text, write_status  # noqa: E402
 
 STOP_PATH = data_dir() / "worker.stop"
 
@@ -38,14 +38,20 @@ def main() -> int:
         write_status(f"Hotkey error: {exc}")
         return 1
 
-    write_status(HOTKEY_STATUS)
+    try:
+        bindings = store.get_bindings()
+        shortcuts = [bindings[k]["shortcut"] for k in bindings]
+        write_status(hotkey_status_text(shortcuts))
+    except Exception:
+        write_status(hotkey_status_text())
 
     # Light loop: pick up list edits + stop signal. Never touch the UI.
     while True:
         if STOP_PATH.exists():
             break
         try:
-            store.reload_if_changed()
+            if store.reload_if_changed():
+                engine.refresh_bindings()
         except Exception:
             pass
         time.sleep(0.35)

@@ -19,9 +19,9 @@ import webview
 from paths import data_dir, install_dir, is_frozen, resource_dir
 from storage import (
     HOTKEY_STATUS,
-    KEYS,
     Store,
     format_paste_line,
+    hotkey_status_text,
     read_status,
     write_status,
 )
@@ -123,7 +123,7 @@ class Api:
     def boot(self) -> dict:
         """Called once from JS when bridge is ready — keep this fast."""
         if self._store.is_enabled():
-            self._last_ui_status = HOTKEY_STATUS
+            self._last_ui_status = self._current_hotkey_status()
             self._ensure_worker_async()
         else:
             self._last_ui_status = "Hotkeys paused"
@@ -143,18 +143,23 @@ class Api:
         snap = self._store.snapshot()
         status = read_status()
         message = status.get("message") or self._last_ui_status
-
+        pages = self._store.list_pages()
+        active_page_id = self._store.get_active_page_id()
+        active_page_index = 0
+        for i, p in enumerate(pages):
+            if p.get("id") == active_page_id:
+                active_page_index = i
+                break
         cards = []
-        for k in KEYS:
-            item = snap["keys"][k]
-            lines = item.get("lines") or []
+        for c in self._store.get_cards(active_page_id):
             cards.append(
                 {
-                    "key": k,
-                    "shortcut": f"Ctrl+Alt+{k.upper()}",
-                    "label": item.get("label") or k.upper(),
-                    "count": len(lines),
-                    "enabled": bool(item.get("enabled", True)),
+                    "key": c.get("id") or "",
+                    "shortcut": c.get("shortcut") or "",
+                    "label": c.get("label") or "Untitled",
+                    "count": int(c.get("count") or 0),
+                    "enabled": bool(c.get("enabled", True)),
+                    "placeholder": bool(c.get("placeholder", False)),
                 }
             )
         return {
@@ -163,30 +168,33 @@ class Api:
             "statusTs": status.get("ts") or 0,
             "revision": self._store.revision(),
             "hotkeysRunning": self._worker_alive(),
+            "pages": pages,
+            "activePageId": active_page_id,
+            "activePageIndex": active_page_index,
+            "pageCount": len(pages),
             "cards": cards,
         }
 
     def get_key(self, key: str) -> dict:
         """Full list body for one shortcut (lazy-loaded by the editor)."""
-        key = str(key or "").lower()
-        if key not in KEYS:
+        key = str(key or "").strip()
+        item = self._store.get_shortcut(key)
+        if not item:
             return {
                 "ok": False,
-                "key": key,
+                "key": "",
                 "label": "",
+                "shortcut": "",
                 "lines": [],
                 "count": 0,
                 "enabled": False,
             }
-        self._store.reload_if_changed()
-        snap = self._store.snapshot()
-        item = snap["keys"][key]
         lines = list(item.get("lines") or [])
         return {
             "ok": True,
             "key": key,
-            "shortcut": f"Ctrl+Alt+{key.upper()}",
-            "label": item.get("label") or key.upper(),
+            "shortcut": item.get("shortcut") or "",
+            "label": item.get("label") or "Untitled",
             "lines": lines,
             "count": len(lines),
             "enabled": bool(item.get("enabled", True)),
@@ -217,15 +225,15 @@ class Api:
     def set_enabled(self, enabled: bool) -> dict:
         self._store.set_enabled(bool(enabled))
         if enabled:
-            self._last_ui_status = HOTKEY_STATUS
+            self._last_ui_status = self._current_hotkey_status()
             self._ensure_worker_async()
         else:
             self._last_ui_status = "Hotkeys paused"
         write_status(self._last_ui_status)
         return self.get_state()
 
-    def save_key(self, key: str, label: str, text: str) -> dict:
-        key = str(key or "").lower()
+    def save_key(self, key: str, label: str, text: str, shortcut: str | None = None) -> dict:
+        key = str(key or "").strip()
         if not str(label or "").strip():
             state = self.get_state()
             state["ok"] = False
@@ -233,19 +241,29 @@ class Api:
             return state
         lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         try:
-            self._store.update_key(key, label=label, lines=lines)
+            self._store.update_key(key, label=label, lines=lines, shortcut=shortcut)
         except ValueError as exc:
             state = self.get_state()
             state["ok"] = False
             state["message"] = str(exc)
             return state
-        self._last_ui_status = f"Saved · Ctrl+Alt+{str(key).upper()}"
+        self._last_ui_status = f"Saved · {self._store.get_key_shortcut(key)}"
         write_status(self._last_ui_status)
         state = self.get_state()
         detail = self.get_key(key)
         state["activeKey"] = detail
         state["ok"] = True
         return state
+
+    def validate_shortcut(self, key: str, shortcut: str) -> dict:
+        key = str(key or "").strip()
+        shortcut = str(shortcut or "").strip()
+        ok, code, message = self._store.validate_shortcut(shortcut, current_id=key)
+        return {
+            "ok": bool(ok),
+            "code": code,
+            "message": message,
+        }
 
     def set_key_enabled(self, key: str, enabled: bool) -> dict:
         try:
@@ -258,7 +276,7 @@ class Api:
             state["message"] = str(exc)
             return state
         state_word = "on" if enabled else "off"
-        self._last_ui_status = f"Ctrl+Alt+{str(key).upper()} · {state_word}"
+        self._last_ui_status = f"{self._store.get_key_shortcut(key)} · {state_word}"
         write_status(self._last_ui_status)
         state = self.get_state()
         state["ok"] = True
@@ -273,9 +291,10 @@ class Api:
         return {"ok": True, "text": text, "message": "Preview pick"}
 
     def fire_hotkey(self, key: str) -> dict:
-        key = str(key or "").lower()
+        key = str(key or "").strip()
         self._store.reload_if_changed()
-        if key not in KEYS:
+        item = self._store.get_shortcut(key)
+        if not item:
             return {"ok": False, "text": "", "message": "Unknown key"}
         if not self._store.is_enabled():
             return {"ok": False, "text": "", "message": "App paused (Armed off)"}
@@ -285,7 +304,44 @@ class Api:
         if not lines:
             return {"ok": False, "text": "", "message": "Empty list"}
         text = format_paste_line(random.choice(lines))
-        return {"ok": True, "text": text, "message": f"Ctrl+Alt+{key.upper()}"}
+        return {"ok": True, "text": text, "message": self._store.get_key_shortcut(key)}
+
+    def set_active_page(self, page_id: str) -> dict:
+        self._store.set_active_page(str(page_id or "").strip())
+        return self.get_state()
+
+    def create_page(self, title: str = "") -> dict:
+        self._store.create_page(title)
+        state = self.get_state()
+        state["ok"] = True
+        return state
+
+    def create_shortcut(self, page_id: str = "") -> dict:
+        try:
+            item = self._store.create_shortcut(str(page_id or "").strip() or None)
+        except ValueError as exc:
+            state = self.get_state()
+            state["ok"] = False
+            state["message"] = str(exc)
+            return state
+        state = self.get_state()
+        state["activeKey"] = self.get_key(item["id"])
+        state["ok"] = True
+        return state
+
+    def delete_shortcut(self, shortcut_id: str) -> dict:
+        self._store.delete_shortcut(str(shortcut_id or "").strip())
+        state = self.get_state()
+        state["ok"] = True
+        return state
+
+    def _current_hotkey_status(self) -> str:
+        try:
+            bindings = self._store.get_bindings()
+            shortcuts = [item["shortcut"] for item in bindings.values()]
+            return hotkey_status_text(shortcuts)
+        except Exception:
+            return HOTKEY_STATUS
 
     def _worker_alive(self) -> bool:
         return self._worker is not None and self._worker.poll() is None
@@ -321,7 +377,7 @@ class Api:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            write_status(HOTKEY_STATUS)
+            write_status(self._current_hotkey_status())
         except Exception as exc:
             self._worker = None
             write_status(f"Could not start worker: {exc}")

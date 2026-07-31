@@ -1,9 +1,10 @@
-"""Persistent storage for shortcut lists."""
+"""Persistent storage for pages and user-defined hotkey shortcut lists."""
 
 from __future__ import annotations
 
 import json
 import threading
+import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -13,22 +14,68 @@ from paths import data_dir
 DATA_PATH = data_dir() / "lists.json"
 STATUS_PATH = data_dir() / "status.json"
 
-# QWERTY order, left→right then top→bottom (top row, then home row).
-# E/O/P replaced with D/G/K.
+# Legacy fixed keys kept only for migration from older data files.
 KEYS = list("qwrtyuidgk")
-
-# Old top-row letters → new bindings (lists migrate on load).
 LEGACY_KEY_MAP = {"e": "d", "o": "g", "p": "k"}
 
-HOTKEY_STATUS = "Hotkeys armed · Ctrl+Alt+Q W R T Y U I D G K"
+HOTKEY_STATUS = "Hotkeys armed"
+PAGE_SIZE = 9
 
+DEFAULT_SHORTCUTS = {k: f"Ctrl+Alt+{k.upper()}" for k in KEYS}
 
-def format_paste_line(text: str) -> str:
-    """Ensure pasted prompt fragments end with comma + space for chaining."""
-    cleaned = str(text).rstrip("\r\n").rstrip()
-    if cleaned.endswith(","):
-        return cleaned + " "
-    return cleaned + ", "
+_MOD_ALIASES = {
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "option": "alt",
+    "shift": "shift",
+    "cmd": "cmd",
+    "command": "cmd",
+    "meta": "cmd",
+    "win": "cmd",
+    "windows": "cmd",
+    "super": "cmd",
+}
+
+_MOD_DISPLAY = {
+    "ctrl": "Ctrl",
+    "alt": "Alt",
+    "shift": "Shift",
+    "cmd": "Cmd",
+}
+
+_MOD_ORDER = ("ctrl", "alt", "shift", "cmd")
+
+_BASE_ALIASES = {
+    "esc": "escape",
+    "return": "enter",
+    "pgup": "page_up",
+    "pageup": "page_up",
+    "pgdn": "page_down",
+    "pagedown": "page_down",
+    "ins": "insert",
+    "del": "delete",
+    "spacebar": "space",
+    "back": "backspace",
+}
+
+_SPECIAL_BASES = {
+    "space": ("Space", "<space>"),
+    "tab": ("Tab", "<tab>"),
+    "enter": ("Enter", "<enter>"),
+    "escape": ("Esc", "<esc>"),
+    "backspace": ("Backspace", "<backspace>"),
+    "delete": ("Delete", "<delete>"),
+    "insert": ("Insert", "<insert>"),
+    "home": ("Home", "<home>"),
+    "end": ("End", "<end>"),
+    "page_up": ("PgUp", "<page_up>"),
+    "page_down": ("PgDn", "<page_down>"),
+    "up": ("Up", "<up>"),
+    "down": ("Down", "<down>"),
+    "left": ("Left", "<left>"),
+    "right": ("Right", "<right>"),
+}
 
 DEFAULT_LABELS = {
     "q": "Shot type",
@@ -43,171 +90,195 @@ DEFAULT_LABELS = {
     "k": "Details",
 }
 
-# Default lines for AI portrait prompt building (one idea per line)
 DEFAULT_LINES: dict[str, list[str]] = {
     "q": [
         "extreme close-up portrait, eyes and lips filling the frame",
         "tight headshot from collarbones up, centered face",
         "classic portrait head-and-shoulders crop",
-        "three-quarter portrait, chest-up framing",
-        "medium portrait, waist-up composition",
-        "full-body portrait standing, feet in frame",
-        "environmental portrait with subject in a larger scene",
-        "profile portrait, full side view of the face",
-        "over-the-shoulder portrait looking back toward camera",
-        "candid street-style portrait with slight crop asymmetry",
     ],
     "w": [
         "eye-level camera, natural neutral perspective",
         "slightly low angle looking up, subtle hero feel",
         "slightly high angle looking down, soft intimate feel",
-        "dutch angle, gentle cinematic tilt",
-        "straight-on front-facing camera",
-        "three-quarter camera angle to the subject’s right",
-        "three-quarter camera angle to the subject’s left",
-        "top-down bird’s-eye crop on face and shoulders",
-        "worm’s-eye dramatic upward look",
-        "long-lens compressed perspective, background softly stacked",
-    ],
-    "d": [
-        "soft closed-mouth smile, warm eyes",
-        "broad genuine laugh, joyful eyes",
-        "neutral calm expression, relaxed face",
-        "serious contemplative look, quiet intensity",
-        "subtle smirk, confident micro-expression",
-        "surprised open expression, raised brows",
-        "wistful distant gaze, soft melancholy",
-        "fierce direct stare, strong eye contact",
-        "dreamy half-lidded look, gentle softness",
-        "playful raised eyebrow, light curiosity",
     ],
     "r": [
         "soft window light from camera left, gentle falloff",
         "Rembrandt lighting with a triangular cheek highlight",
         "butterfly / paramount beauty lighting from above front",
-        "split lighting, half face in light half in shadow",
-        "golden hour warm sunlight, long soft shadows",
-        "overcast daylight, even soft diffusion",
-        "studio softbox key with subtle fill, clean portrait light",
-        "rim light from behind separating subject from background",
-        "neon mixed practicals, magenta and cyan accents",
-        "candlelit warm low-key glow, intimate contrast",
-        "hard noon sunlight, crisp shadows, high contrast",
-        "moonlit cool blue night ambience",
     ],
     "t": [
         "facing camera square, shoulders relaxed",
         "chin slightly down, eyes up toward lens",
         "chin slightly up, confident open posture",
-        "head tilted gently to one side",
-        "looking off-camera to the side, thoughtful",
-        "looking over one shoulder toward camera",
-        "hands framing the face lightly",
-        "hand near jawline, elegant portrait pose",
-        "arms crossed loosely, casual confidence",
-        "seated, leaning slightly forward toward camera",
-        "standing contrapposto, natural weight shift",
-        "walking toward camera, mid-stride candid freeze",
     ],
     "y": [
         "seamless light gray studio backdrop",
-        "seamless deep charcoal studio backdrop",
-        "soft cream paper backdrop with gentle gradient",
         "blurred city bokeh lights at night",
-        "sunlit indoor room with window and sheer curtains",
-        "minimalist white loft with soft shadows",
-        "lush green garden bokeh background",
         "misty forest path fading into depth",
-        "coastal cliffs and soft ocean haze",
-        "moody library shelves softly out of focus",
-        "neon-lit rainy street reflections",
-        "abstract gradient backdrop, clean modern color field",
     ],
     "u": [
         "photorealistic DSLR portrait, natural skin texture",
         "cinematic still, anamorphic lens character, filmic color",
-        "editorial fashion portrait, high-end magazine look",
         "fine-art oil painting portrait, visible brushwork",
-        "soft watercolor portrait, delicate washes",
-        "classic charcoal sketch portrait on textured paper",
-        "anime-inspired portrait, clean lines, expressive eyes",
-        "3D render portrait, subsurface skin, studio quality",
-        "vintage film portrait, 35mm grain, slight halation",
-        "black and white fine-art portrait, rich midtones",
-        "hyper-detailed fantasy portrait illustration",
-        "Polaroid instant-film aesthetic, soft contrast",
     ],
     "i": [
         "long wavy hair cascading over shoulders",
         "straight sleek shoulder-length hair",
         "short textured pixie cut",
-        "neat bob with clean ends",
-        "curly afro volume, natural texture",
-        "tight coils and defined curls",
-        "loose beach waves, sunlit strands",
-        "braided crown with soft face-framing pieces",
-        "high ponytail, polished and sharp",
-        "low bun with a few loose strands",
-        "undercut with longer top swept back",
-        "buzz cut, clean and minimal",
-        "silver streaks mixed into dark hair",
-        "wet-look hair, sleek and reflective",
+    ],
+    "d": [
+        "soft closed-mouth smile, warm eyes",
+        "neutral calm expression, relaxed face",
+        "subtle smirk, confident micro-expression",
     ],
     "g": [
         "simple black turtleneck, minimalist elegance",
         "crisp white button-up shirt, collar open",
-        "oversized linen shirt in soft beige",
         "tailored charcoal blazer over a tee",
-        "vintage leather jacket, lived-in texture",
-        "knit sweater with gentle ribbing",
-        "silk slip top with subtle sheen",
-        "structured coat with strong shoulders",
-        "casual hoodie, relaxed everyday look",
-        "formal tuxedo shirt and black bow tie",
-        "cultural ceremonial attire, rich fabric detail",
-        "athletic zip jacket, clean sporty lines",
-        "off-shoulder top, soft romantic drape",
-        "denim jacket over a plain tee",
     ],
     "k": [
         "natural freckles across the nose and cheeks",
-        "light makeup, dewy skin finish",
-        "bold graphic eyeliner, modern editorial",
         "thin metal-frame glasses",
-        "small gold hoop earrings",
-        "delicate layered necklaces",
-        "subtle beauty mark near the lip",
-        "soft film grain overlay",
         "shallow depth of field, creamy bokeh",
-        "catchlights in both eyes, lively sparkle",
-        "slight motion blur in hair strands only",
-        "hand-painted texture on skin highlights",
-        "muted color grade, desaturated secondary tones",
-        "high-clarity micro-contrast on eyes and lips",
     ],
 }
 
 
+def format_paste_line(text: str) -> str:
+    cleaned = str(text).rstrip("\r\n").rstrip()
+    if cleaned.endswith(","):
+        return cleaned + " "
+    return cleaned + ", "
+
+
+def parse_shortcut(shortcut: str) -> tuple[str, str]:
+    raw = str(shortcut or "").strip()
+    if not raw:
+        raise ValueError("Shortcut cannot be empty")
+
+    tokens = [t.strip() for t in raw.split("+") if t.strip()]
+    if not tokens:
+        raise ValueError("Shortcut cannot be empty")
+
+    mods: set[str] = set()
+    base_token: str | None = None
+
+    for token in tokens:
+        low = token.lower()
+        mod = _MOD_ALIASES.get(low)
+        if mod is not None:
+            mods.add(mod)
+            continue
+        if base_token is not None:
+            raise ValueError("Use exactly one main key in the shortcut")
+        base_token = low
+
+    if base_token is None:
+        raise ValueError("Shortcut must include a main key")
+    if not mods:
+        raise ValueError("Shortcut must include at least one modifier key")
+
+    base_token = _BASE_ALIASES.get(base_token, base_token)
+
+    if len(base_token) == 1 and base_token.isalnum():
+        display_key = base_token.upper()
+        binding_key = base_token.lower()
+    elif base_token.startswith("f") and base_token[1:].isdigit():
+        idx = int(base_token[1:])
+        if idx < 1 or idx > 24:
+            raise ValueError("Function keys must be between F1 and F24")
+        display_key = f"F{idx}"
+        binding_key = f"<f{idx}>"
+    elif base_token in _SPECIAL_BASES:
+        display_key, binding_key = _SPECIAL_BASES[base_token]
+    else:
+        raise ValueError(f"Unsupported key in shortcut: {base_token}")
+
+    ordered_mods = [m for m in _MOD_ORDER if m in mods]
+    display = "+".join([_MOD_DISPLAY[m] for m in ordered_mods] + [display_key])
+    binding = "+".join([f"<{m}>" for m in ordered_mods] + [binding_key])
+    return display, binding
+
+
+def shortcut_binding(shortcut: str) -> str:
+    return parse_shortcut(shortcut)[1]
+
+
+def hotkey_status_text(shortcuts: list[str] | None = None) -> str:
+    if not shortcuts:
+        return HOTKEY_STATUS
+    shown = shortcuts[:6]
+    suffix = "" if len(shortcuts) <= 6 else " …"
+    return f"Hotkeys armed · {' · '.join(shown)}{suffix}"
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+def _candidate_shortcuts() -> list[str]:
+    bases: list[str] = []
+    bases.extend([k.upper() for k in KEYS])
+    bases.extend([str(n) for n in range(1, 10)])
+    bases.append("0")
+    bases.extend([chr(c) for c in range(ord("A"), ord("Z") + 1)])
+    bases.extend([f"F{i}" for i in range(1, 25)])
+
+    mod_sets = [
+        ("Ctrl", "Alt"),
+        ("Ctrl", "Shift"),
+        ("Alt", "Shift"),
+        ("Ctrl", "Alt", "Shift"),
+        ("Ctrl", "Cmd"),
+    ]
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for mods in mod_sets:
+        for base in bases:
+            sc = "+".join([*mods, base])
+            if sc in seen:
+                continue
+            seen.add(sc)
+            out.append(sc)
+    return out
+
+
+def _default_shortcuts() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    page_id = _new_id("page")
+    items: dict[str, dict[str, Any]] = {}
+    ordered: list[dict[str, Any]] = []
+    for idx, k in enumerate(KEYS):
+        sid = _new_id("sc")
+        label = DEFAULT_LABELS.get(k, k.upper())
+        shortcut = DEFAULT_SHORTCUTS.get(k, f"Ctrl+Alt+{k.upper()}")
+        items[sid] = {
+            "id": sid,
+            "label": label,
+            "lines": list(DEFAULT_LINES.get(k) or []),
+            "enabled": True,
+            "shortcut": parse_shortcut(shortcut)[0],
+            "placeholder": False,
+            "page_id": page_id,
+            "order": idx,
+        }
+        ordered.append({"id": sid})
+    pages = [{"id": page_id, "title": "Page 1", "shortcut_ids": [x["id"] for x in ordered]}]
+    return pages, items
+
+
 def _blank_state() -> dict[str, Any]:
+    pages, items = _default_shortcuts()
     return {
         "enabled": True,
-        "keys": {
-            k: {
-                "label": DEFAULT_LABELS[k],
-                "lines": list(DEFAULT_LINES.get(k) or []),
-                "enabled": True,
-            }
-            for k in KEYS
-        },
+        "active_page_id": pages[0]["id"],
+        "pages": pages,
+        "shortcuts": items,
     }
 
 
 def write_status(message: str, extra: dict[str, Any] | None = None) -> None:
-    """Best-effort status file for UI polling (worker-safe)."""
-    payload: dict[str, Any] = {
-        "message": message,
-        "ts": __import__("time").time(),
-    }
+    payload: dict[str, Any] = {"message": message, "ts": __import__("time").time()}
     if extra:
         payload.update(extra)
     try:
@@ -241,25 +312,138 @@ class Store:
             if not self.path.exists():
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self._data = _blank_state()
+                self._enforce_layout()
                 self._write()
                 self._mtime = self._file_mtime()
                 return
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
-                had_legacy = any(
-                    old in (raw.get("keys") or {}) and new not in (raw.get("keys") or {})
-                    for old, new in LEGACY_KEY_MAP.items()
-                )
                 self._data = self._normalize(raw)
+                self._enforce_layout()
                 self._mtime = self._file_mtime()
-                if had_legacy:
-                    # Persist e/o/p → d/g/k remap so files stay current
-                    self._write()
             except (json.JSONDecodeError, OSError):
                 self._data = _blank_state()
+                self._enforce_layout()
+
+    def _is_used_slot(self, item: dict[str, Any]) -> bool:
+        return not bool(item.get("placeholder", False))
+
+    def _new_placeholder_slot(self) -> dict[str, Any]:
+        sid = _new_id("sc")
+        return {
+            "id": sid,
+            "label": "",
+            "lines": [],
+            "enabled": False,
+            "shortcut": "",
+            "placeholder": True,
+            "page_id": "",
+            "order": 0,
+        }
+
+    def _enforce_layout(self) -> None:
+        pages = list(self._data.get("pages") or [])
+        shortcuts: dict[str, dict[str, Any]] = self._data.setdefault("shortcuts", {})
+
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for page in pages:
+            for sid in page.get("shortcut_ids") or []:
+                sid_s = str(sid)
+                if sid_s in shortcuts and sid_s not in seen:
+                    ordered_ids.append(sid_s)
+                    seen.add(sid_s)
+        for sid in list(shortcuts.keys()):
+            sid_s = str(sid)
+            if sid_s not in seen:
+                ordered_ids.append(sid_s)
+                seen.add(sid_s)
+
+        for sid in ordered_ids:
+            item = shortcuts.get(sid)
+            if not item:
+                continue
+            item["placeholder"] = bool(item.get("placeholder", False))
+
+        last_used = -1
+        for idx, sid in enumerate(ordered_ids):
+            item = shortcuts.get(sid) or {}
+            if self._is_used_slot(item):
+                last_used = idx
+
+        needed_slots = max(1, last_used + 2)
+        pages_needed = max(1, (needed_slots + PAGE_SIZE - 1) // PAGE_SIZE)
+        target_slots = pages_needed * PAGE_SIZE
+
+        while len(ordered_ids) < target_slots:
+            ph = self._new_placeholder_slot()
+            sid = ph["id"]
+            shortcuts[sid] = ph
+            ordered_ids.append(sid)
+
+        while len(ordered_ids) > target_slots:
+            sid = ordered_ids[-1]
+            item = shortcuts.get(sid) or {}
+            if self._is_used_slot(item):
+                break
+            ordered_ids.pop()
+            shortcuts.pop(sid, None)
+
+        while len(ordered_ids) % PAGE_SIZE != 0:
+            ph = self._new_placeholder_slot()
+            sid = ph["id"]
+            shortcuts[sid] = ph
+            ordered_ids.append(sid)
+
+        old_page_meta = [(str(p.get("id") or ""), str(p.get("title") or "").strip()) for p in pages]
+        rebuilt_pages: list[dict[str, Any]] = []
+        for i in range(0, len(ordered_ids), PAGE_SIZE):
+            page_idx = i // PAGE_SIZE
+            prev_id = old_page_meta[page_idx][0] if page_idx < len(old_page_meta) else ""
+            prev_title = old_page_meta[page_idx][1] if page_idx < len(old_page_meta) else ""
+            pid = prev_id or _new_id("page")
+            title = prev_title or f"Page {page_idx + 1}"
+            chunk = ordered_ids[i : i + PAGE_SIZE]
+            for pos, sid in enumerate(chunk):
+                item = shortcuts.get(sid)
+                if not item:
+                    continue
+                item["page_id"] = pid
+                item["order"] = pos
+            rebuilt_pages.append({"id": pid, "title": title, "shortcut_ids": chunk})
+
+        if not rebuilt_pages:
+            pid = _new_id("page")
+            rebuilt_pages = [{"id": pid, "title": "Page 1", "shortcut_ids": []}]
+
+        self._data["pages"] = rebuilt_pages
+        active = str(self._data.get("active_page_id") or "")
+        valid_page_ids = {p["id"] for p in rebuilt_pages}
+        if active not in valid_page_ids:
+            self._data["active_page_id"] = rebuilt_pages[0]["id"]
+
+    def _next_free_shortcut(self, current_id: str = "") -> str:
+        used: set[str] = set()
+        for sid, item in self._data.get("shortcuts", {}).items():
+            if current_id and sid == current_id:
+                continue
+            display = str(item.get("shortcut") or "").strip()
+            if not display:
+                continue
+            try:
+                used.add(shortcut_binding(display))
+            except ValueError:
+                continue
+        for cand in _candidate_shortcuts():
+            try:
+                disp, bind = parse_shortcut(cand)
+            except ValueError:
+                continue
+            if bind not in used:
+                return disp
+        raise ValueError("No free shortcut combinations left")
 
     def reload_if_changed(self) -> bool:
-        """Reload from disk when another process saved. Returns True if reloaded."""
         mtime = self._file_mtime()
         if mtime <= 0:
             return False
@@ -279,49 +463,158 @@ class Store:
         return self._file_mtime()
 
     def _normalize(self, raw: dict[str, Any]) -> dict[str, Any]:
+        if "pages" not in raw or "shortcuts" not in raw:
+            return self._migrate_from_legacy(raw)
+
         base = _blank_state()
         base["enabled"] = bool(raw.get("enabled", True))
-        keys = raw.get("keys") or {}
-        # Fold legacy e/o/p entries into d/g/k when the new slot is empty
-        for old, new in LEGACY_KEY_MAP.items():
-            if old in keys and new not in keys:
-                keys[new] = keys[old]
-        for k in KEYS:
-            item = keys.get(k) or {}
-            label = str(item.get("label") or DEFAULT_LABELS[k]).strip() or DEFAULT_LABELS[k]
-            lines_raw = item.get("lines") or []
+
+        pages_raw = raw.get("pages") or []
+        shortcuts_raw = raw.get("shortcuts") or {}
+        if isinstance(shortcuts_raw, list):
+            shortcuts_raw = {str(x.get("id")): x for x in shortcuts_raw if isinstance(x, dict)}
+
+        used_bindings: set[str] = set()
+        shortcuts: dict[str, dict[str, Any]] = {}
+
+        for sid, item in (shortcuts_raw.items() if isinstance(shortcuts_raw, dict) else []):
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("id") or sid or _new_id("sc"))
+            label = str(item.get("label") or "Untitled").strip() or "Untitled"
             lines: list[str] = []
-            if isinstance(lines_raw, list):
-                for line in lines_raw:
+            raw_lines = item.get("lines") or []
+            if isinstance(raw_lines, list):
+                for line in raw_lines:
                     text = str(line).rstrip("\r\n")
                     if text.strip():
                         lines.append(text)
-            # Missing key defaults to on (back-compat with older lists.json)
-            key_enabled = bool(item.get("enabled", True))
-            base["keys"][k] = {
+            enabled = bool(item.get("enabled", True))
+            try:
+                shortcut_display, binding = parse_shortcut(str(item.get("shortcut") or ""))
+                if binding in used_bindings:
+                    raise ValueError("duplicate")
+            except ValueError:
+                shortcut_display = ""
+                binding = ""
+            if shortcut_display:
+                used_bindings.add(binding)
+            shortcuts[sid] = {
+                "id": sid,
                 "label": label,
                 "lines": lines,
-                "enabled": key_enabled,
+                "enabled": enabled,
+                "shortcut": shortcut_display,
+                "placeholder": bool(item.get("placeholder", False)),
+                "page_id": str(item.get("page_id") or ""),
+                "order": int(item.get("order") or 0),
             }
-        # Remembered per-key states while Armed is off
+
+        pages: list[dict[str, Any]] = []
+        for i, page in enumerate(pages_raw if isinstance(pages_raw, list) else []):
+            if not isinstance(page, dict):
+                continue
+            pid = str(page.get("id") or _new_id("page"))
+            title = str(page.get("title") or f"Page {i+1}").strip() or f"Page {i+1}"
+            ids = [str(x) for x in (page.get("shortcut_ids") or [])]
+            valid_ids = [sid for sid in ids if sid in shortcuts]
+            for pos, sid in enumerate(valid_ids):
+                shortcuts[sid]["page_id"] = pid
+                shortcuts[sid]["order"] = pos
+            pages.append({"id": pid, "title": title, "shortcut_ids": valid_ids})
+
+        # Put orphans into first page.
+        if not pages:
+            pages = [{"id": _new_id("page"), "title": "Page 1", "shortcut_ids": []}]
+        first_page_id = pages[0]["id"]
+        for sid, item in shortcuts.items():
+            if not item.get("shortcut") and not bool(item.get("placeholder", False)):
+                # give unique fallback shortcut
+                for k in KEYS:
+                    cand = DEFAULT_SHORTCUTS[k]
+                    try:
+                        disp, bind = parse_shortcut(cand)
+                    except ValueError:
+                        continue
+                    if bind not in used_bindings:
+                        item["shortcut"] = disp
+                        used_bindings.add(bind)
+                        break
+                if not item.get("shortcut"):
+                    item["shortcut"] = "Ctrl+Alt+F24"
+            pid = str(item.get("page_id") or "")
+            if pid not in {p["id"] for p in pages}:
+                item["page_id"] = first_page_id
+                pages[0]["shortcut_ids"].append(sid)
+
+        active_page = str(raw.get("active_page_id") or pages[0]["id"])
+        if active_page not in {p["id"] for p in pages}:
+            active_page = pages[0]["id"]
+
+        base["pages"] = pages
+        base["shortcuts"] = shortcuts
+        base["active_page_id"] = active_page
+
         snap_raw = raw.get("armed_snapshot")
         if isinstance(snap_raw, dict):
-            migrated_snap = dict(snap_raw)
-            for old, new in LEGACY_KEY_MAP.items():
-                if old in migrated_snap and new not in migrated_snap:
-                    migrated_snap[new] = migrated_snap[old]
             base["armed_snapshot"] = {
-                k: bool(migrated_snap.get(k, True)) for k in KEYS
+                sid: bool(snap_raw.get(sid, True)) for sid in shortcuts
             }
         return base
+
+    def _migrate_from_legacy(self, raw: dict[str, Any]) -> dict[str, Any]:
+        data = _blank_state()
+        data["enabled"] = bool(raw.get("enabled", True))
+
+        keys_raw = raw.get("keys") or {}
+        for old, new in LEGACY_KEY_MAP.items():
+            if old in keys_raw and new not in keys_raw:
+                keys_raw[new] = keys_raw[old]
+
+        page = data["pages"][0]
+        ids = list(page["shortcut_ids"])
+        by_legacy = {k: ids[i] for i, k in enumerate(KEYS) if i < len(ids)}
+
+        used: set[str] = set()
+        for k in KEYS:
+            sid = by_legacy[k]
+            item = keys_raw.get(k) or {}
+            label = str(item.get("label") or DEFAULT_LABELS.get(k, k.upper())).strip() or k.upper()
+            lines_raw = item.get("lines") or []
+            lines = [str(x).rstrip("\r\n") for x in lines_raw if str(x).strip()]
+            enabled = bool(item.get("enabled", True))
+            preferred = str(item.get("shortcut") or DEFAULT_SHORTCUTS[k])
+            try:
+                display, binding = parse_shortcut(preferred)
+                if binding in used:
+                    raise ValueError("duplicate")
+            except ValueError:
+                display, binding = parse_shortcut(DEFAULT_SHORTCUTS[k])
+            used.add(binding)
+            data["shortcuts"][sid].update(
+                {
+                    "label": label,
+                    "lines": lines,
+                    "enabled": enabled,
+                    "shortcut": display,
+                    "placeholder": False,
+                    "order": KEYS.index(k),
+                }
+            )
+
+        legacy_snap = raw.get("armed_snapshot")
+        if isinstance(legacy_snap, dict):
+            out: dict[str, bool] = {}
+            for k in KEYS:
+                sid = by_legacy[k]
+                out[sid] = bool(legacy_snap.get(k, True))
+            data["armed_snapshot"] = out
+        return data
 
     def _write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(self._data, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        tmp.write_text(json.dumps(self._data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(self.path)
         self._mtime = self._file_mtime()
 
@@ -334,85 +627,236 @@ class Store:
             return bool(self._data.get("enabled", True))
 
     def set_enabled(self, enabled: bool) -> dict[str, Any]:
-        """
-        Armed master switch.
-        - Off: snapshot each shortcut's on/off, then turn all shortcuts off.
-        - On: restore the snapshotted on/off states.
-        """
         enabled = bool(enabled)
         with self._lock:
             currently = bool(self._data.get("enabled", True))
+            ids = list(self._data.get("shortcuts", {}).keys())
             if not enabled and currently:
-                # Turning Armed off — remember, then clear all row toggles
                 self._data["armed_snapshot"] = {
-                    k: bool(self._data["keys"][k].get("enabled", True)) for k in KEYS
+                    sid: bool(self._data["shortcuts"][sid].get("enabled", True)) for sid in ids
                 }
-                for k in KEYS:
-                    self._data["keys"][k]["enabled"] = False
+                for sid in ids:
+                    self._data["shortcuts"][sid]["enabled"] = False
             elif enabled and not currently:
-                # Turning Armed on — restore remembered row toggles
                 snap = self._data.get("armed_snapshot")
                 if isinstance(snap, dict):
-                    for k in KEYS:
-                        if k in snap:
-                            self._data["keys"][k]["enabled"] = bool(snap[k])
+                    for sid in ids:
+                        self._data["shortcuts"][sid]["enabled"] = bool(snap.get(sid, True))
                 self._data.pop("armed_snapshot", None)
             self._data["enabled"] = enabled
             self._write()
             return deepcopy(self._data)
 
-    def get_lines(self, key: str) -> list[str]:
-        key = key.lower()
+    def list_pages(self) -> list[dict[str, Any]]:
         with self._lock:
-            item = self._data["keys"].get(key)
+            pages = []
+            for p in self._data.get("pages", []):
+                used_count = 0
+                for sid in p.get("shortcut_ids", []):
+                    item = self._data.get("shortcuts", {}).get(sid) or {}
+                    if not bool(item.get("placeholder", False)):
+                        used_count += 1
+                pages.append(
+                    {
+                        "id": p["id"],
+                        "title": p["title"],
+                        "count": len(p.get("shortcut_ids", [])),
+                        "used": used_count,
+                    }
+                )
+            return pages
+
+    def get_active_page_id(self) -> str:
+        with self._lock:
+            return str(self._data.get("active_page_id") or self._data["pages"][0]["id"])
+
+    def set_active_page(self, page_id: str) -> None:
+        with self._lock:
+            ids = {p["id"] for p in self._data.get("pages", [])}
+            if page_id in ids:
+                self._data["active_page_id"] = page_id
+                self._write()
+
+    def create_page(self, title: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            page_no = len(self._data.get("pages", [])) + 1
+            for _ in range(PAGE_SIZE):
+                ph = self._new_placeholder_slot()
+                self._data["shortcuts"][ph["id"]] = ph
+            self._enforce_layout()
+            pages = self._data.get("pages", [])
+            if pages:
+                last = pages[-1]
+                last["title"] = str(title or "").strip() or f"Page {page_no}"
+                self._data["active_page_id"] = last["id"]
+            self._write()
+            return deepcopy(self._data["pages"][-1])
+
+    def get_cards(self, page_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            page = next((p for p in self._data.get("pages", []) if p["id"] == page_id), None)
+            if not page:
+                return []
+            cards: list[dict[str, Any]] = []
+            for sid in page.get("shortcut_ids", []):
+                item = self._data["shortcuts"].get(sid)
+                if not item:
+                    continue
+                lines = item.get("lines") or []
+                cards.append(
+                    {
+                        "id": sid,
+                        "shortcut": str(item.get("shortcut") or ""),
+                        "label": str(item.get("label") or "Untitled"),
+                        "count": len(lines),
+                        "enabled": bool(item.get("enabled", True)),
+                        "placeholder": bool(item.get("placeholder", False)),
+                    }
+                )
+            return cards
+
+    def create_shortcut(self, page_id: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            # Legacy endpoint kept for compatibility; slots are now auto-managed.
+            pid = page_id or self.get_active_page_id()
+            page = next((p for p in self._data.get("pages", []) if p["id"] == pid), None)
+            if not page:
+                raise ValueError("Unknown page")
+            first = page.get("shortcut_ids", [""])[0]
+            item = self._data.get("shortcuts", {}).get(first)
+            if not item:
+                raise ValueError("Unknown slot")
+            self._write()
+            return deepcopy(item)
+
+    def delete_shortcut(self, shortcut_id: str) -> None:
+        with self._lock:
+            item = self._data.get("shortcuts", {}).get(shortcut_id)
+            if not item:
+                return
+            item["label"] = ""
+            item["lines"] = []
+            item["enabled"] = False
+            item["shortcut"] = ""
+            item["placeholder"] = True
+            self._enforce_layout()
+            self._write()
+
+    def get_shortcut(self, shortcut_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._data.get("shortcuts", {}).get(shortcut_id)
+            if not item:
+                return None
+            out = deepcopy(item)
+            out["count"] = len(out.get("lines") or [])
+            return out
+
+    def get_lines(self, shortcut_id: str) -> list[str]:
+        with self._lock:
+            item = self._data.get("shortcuts", {}).get(shortcut_id)
             if not item:
                 return []
             return list(item.get("lines") or [])
 
-    def is_key_enabled(self, key: str) -> bool:
-        key = key.lower()
+    def is_key_enabled(self, shortcut_id: str) -> bool:
         with self._lock:
-            item = self._data["keys"].get(key) or {}
+            item = self._data.get("shortcuts", {}).get(shortcut_id) or {}
             return bool(item.get("enabled", True))
 
-    def set_key_enabled(self, key: str, enabled: bool) -> dict[str, Any]:
-        key = key.lower()
-        if key not in KEYS:
-            raise ValueError(f"Unknown key: {key}")
-        enabled = bool(enabled)
+    def set_key_enabled(self, shortcut_id: str, enabled: bool) -> dict[str, Any]:
         with self._lock:
-            # Individual shortcuts can only be turned on while global Armed is on.
+            if shortcut_id not in self._data.get("shortcuts", {}):
+                raise ValueError("Unknown shortcut")
             if enabled and not bool(self._data.get("enabled", True)):
                 raise ValueError("Turn Armed on before enabling a shortcut")
-            self._data["keys"][key]["enabled"] = enabled
+            self._data["shortcuts"][shortcut_id]["enabled"] = bool(enabled)
             self._write()
             return deepcopy(self._data)
 
+    def get_key_shortcut(self, shortcut_id: str) -> str:
+        with self._lock:
+            item = self._data.get("shortcuts", {}).get(shortcut_id)
+            if not item:
+                raise ValueError("Unknown shortcut")
+            return str(item.get("shortcut") or "")
+
+    def get_bindings(self) -> dict[str, dict[str, str]]:
+        out: dict[str, dict[str, str]] = {}
+        with self._lock:
+            for sid, item in self._data.get("shortcuts", {}).items():
+                if bool(item.get("placeholder", False)):
+                    continue
+                disp = str(item.get("shortcut") or "")
+                if not disp:
+                    continue
+                out[sid] = {"shortcut": disp, "binding": shortcut_binding(disp)}
+        return out
+
+    def validate_shortcut(self, shortcut: str, current_id: str = "") -> tuple[bool, str, str]:
+        try:
+            display, binding = parse_shortcut(shortcut)
+        except ValueError as exc:
+            return False, "invalid", str(exc)
+
+        with self._lock:
+            for sid, item in self._data.get("shortcuts", {}).items():
+                if current_id and sid == current_id:
+                    continue
+                if bool(item.get("placeholder", False)):
+                    continue
+                other_display = str(item.get("shortcut") or "").strip()
+                if not other_display:
+                    continue
+                try:
+                    if shortcut_binding(other_display) == binding:
+                        return False, "duplicate", "This shortcut has already been assigned."
+                except ValueError:
+                    continue
+        return True, "ok", display
+
     def update_key(
         self,
-        key: str,
+        shortcut_id: str,
         *,
         label: str | None = None,
         lines: list[str] | None = None,
         enabled: bool | None = None,
+        shortcut: str | None = None,
     ) -> dict[str, Any]:
-        key = key.lower()
-        if key not in KEYS:
-            raise ValueError(f"Unknown key: {key}")
         with self._lock:
-            item = self._data["keys"][key]
+            item = self._data.get("shortcuts", {}).get(shortcut_id)
+            if not item:
+                raise ValueError("Unknown shortcut")
             if label is not None:
-                cleaned = label.strip()
+                cleaned = str(label).strip()
                 if not cleaned:
                     raise ValueError("List name cannot be empty")
                 item["label"] = cleaned
             if lines is not None:
-                item["lines"] = [
-                    str(line).rstrip("\r\n")
-                    for line in lines
-                    if str(line).strip()
-                ]
+                item["lines"] = [str(line).rstrip("\r\n") for line in lines if str(line).strip()]
             if enabled is not None:
                 item["enabled"] = bool(enabled)
+            if shortcut is not None:
+                wanted = str(shortcut or "").strip()
+                if wanted:
+                    display, binding = parse_shortcut(wanted)
+                else:
+                    display = self._next_free_shortcut(current_id=shortcut_id)
+                    binding = shortcut_binding(display)
+                for other_id, other_item in self._data.get("shortcuts", {}).items():
+                    if other_id == shortcut_id:
+                        continue
+                    other_display = str(other_item.get("shortcut") or "")
+                    if other_display and shortcut_binding(other_display) == binding:
+                        raise ValueError(
+                            f"Shortcut already used by {other_display} ({other_item.get('label')})"
+                        )
+                item["shortcut"] = display
+            if not str(item.get("shortcut") or "").strip():
+                item["shortcut"] = self._next_free_shortcut(current_id=shortcut_id)
+            item["enabled"] = True
+            item["placeholder"] = False
+            self._enforce_layout()
             self._write()
             return deepcopy(self._data)
+

@@ -190,20 +190,19 @@ button {
 }
 
 .win-chrome.win-close:hover {
-  background: #c75b4e;
-  border-color: #5c2e28;
+  background: #ebe3d6;
 }
 
 .win-chrome.win-close:hover .chrome-icon {
-  filter: brightness(0) invert(1);
+  filter: none;
 }
 
 .win-chrome.win-close:active {
-  background: #a84a3f;
+  background: #e3d9c9;
 }
 
 .win-chrome.win-close:active .chrome-icon {
-  filter: brightness(0) invert(1);
+  filter: none;
 }
 
 /* Toggle */
@@ -305,6 +304,68 @@ button {
   gap: 12px;
 }
 
+.deck-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-nav {
+  display: grid;
+  grid-template-columns: 34px 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 4px;
+  border-bottom: 2px solid rgba(58, 51, 46, 0.08);
+}
+
+.page-nav-btn {
+  width: 34px;
+  height: 30px;
+  border: var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  box-shadow: 2px 2px 0 var(--shadow);
+  display: grid;
+  place-items: center;
+  transition: background 0.15s var(--ease), filter 0.15s var(--ease);
+}
+
+.page-nav-btn:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
+
+.page-nav-btn:active:not(:disabled) {
+  filter: brightness(0.93);
+}
+
+.page-nav-icon {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  filter: brightness(0) saturate(100%);
+}
+
+.page-nav-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: 1px 1px 0 var(--shadow);
+}
+
+.page-nav-label {
+  text-align: center;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.btn-sm {
+  padding: 6px 10px;
+  font-size: 0.72rem;
+}
+
 .panel-head.deck-head .toggle {
   flex-shrink: 0;
 }
@@ -330,8 +391,32 @@ button {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  overflow: hidden; /* 10 rows must fit — no scrollbar */
+  overflow: auto;
   justify-content: center;
+}
+
+.page-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px 4px;
+  overflow-x: auto;
+  border-bottom: 2px solid rgba(58, 51, 46, 0.08);
+}
+
+.page-tab {
+  border: var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  box-shadow: 2px 2px 0 var(--shadow);
+  padding: 6px 10px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.page-tab.active {
+  background: #faf6ef;
+  outline: 2px solid rgba(196, 120, 90, 0.4);
 }
 
 .deck-foot {
@@ -469,10 +554,9 @@ button {
 }
 
 .key-badge.letter {
-  width: 26px;
   min-width: 26px;
-  max-width: 26px;
-  padding: 0;
+  width: auto;
+  padding: 0 7px;
   box-sizing: border-box;
   color: var(--ink);
 }
@@ -566,6 +650,48 @@ button {
   align-self: center;
 }
 
+.editor-head .toggle {
+  flex-shrink: 0;
+}
+
+.shortcut-field-btn {
+  width: 100%;
+  min-height: 46px;
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  box-shadow: inset 0 0 0 0 transparent;
+  transition: box-shadow 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+
+.shortcut-field-btn:focus {
+  box-shadow: 0 0 0 3px rgba(196, 120, 90, 0.22);
+}
+
+.shortcut-field-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.shortcut-field-badges {
+  min-height: 24px;
+}
+
+.field-row-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+}
+
+.field-half {
+  min-width: 0;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -621,7 +747,7 @@ button {
 
 .field input:disabled {
   opacity: 0.55;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .lines-editor {
@@ -732,7 +858,7 @@ button {
 }
 
 .lines-editor textarea:disabled {
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .editor-actions {
@@ -763,7 +889,7 @@ button {
 
 .btn:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
   box-shadow: 2px 2px 0 var(--shadow);
 }
 
@@ -1007,6 +1133,79 @@ button {
   box-shadow: 0 0 0 3px rgba(196, 120, 90, 0.22);
 }
 
+.whats-new-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
+.whats-new-optout {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+
+.whats-new-optout input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.optout-box {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  box-shadow: 2px 2px 0 var(--shadow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.optout-box::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--ok);
+  opacity: 0;
+  transform: scale(0.65);
+  transition: opacity 0.16s var(--ease), transform 0.16s var(--ease);
+}
+
+.whats-new-optout input:checked + .optout-box::after {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.whats-new-optout input:focus-visible + .optout-box {
+  box-shadow: 0 0 0 3px rgba(196, 120, 90, 0.22), 2px 2px 0 var(--shadow);
+}
+
+.optout-text {
+  user-select: none;
+}
+
+.slot-empty .card-label {
+  color: var(--ink-mute);
+  font-style: italic;
+}
+
+@media (max-width: 920px) {
+  .field-row-two {
+    grid-template-columns: 1fr;
+  }
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -1017,6 +1216,145 @@ button {
 
 .modal-sm {
   width: min(400px, 100%);
+}
+
+.shortcut-help-section {
+  display: grid;
+  gap: 6px;
+}
+
+.shortcut-help-title {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.shortcut-help-note {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.shortcut-build-layout {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.shortcut-build-col {
+  display: grid;
+  gap: 6px;
+}
+
+.shortcut-build-col-left {
+  justify-items: start;
+  text-align: left;
+}
+
+.shortcut-build-col-right {
+  justify-items: end;
+  text-align: right;
+}
+
+.shortcut-build-plus {
+  align-self: start;
+  margin-top: 0;
+  line-height: 1.2;
+  font-weight: 800;
+  font-size: 1rem;
+  color: var(--ink);
+  justify-self: center;
+}
+
+.shortcut-help-example,
+.shortcut-help-grid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.shortcut-help-grid .key-badge {
+  min-width: 46px;
+}
+
+.shortcut-build-col-right .shortcut-help-grid {
+  justify-content: flex-end;
+}
+
+.shortcut-help-list,
+.shortcut-help-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.shortcut-help-examples {
+  display: grid;
+  gap: 8px;
+}
+
+.shortcut-capture {
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  box-shadow: 2px 2px 0 var(--shadow);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  align-items: start;
+  min-height: 118px;
+}
+
+.shortcut-capture-badges {
+  min-height: 24px;
+}
+
+.shortcut-capture-feedback {
+  margin: 0;
+  min-height: 1.2rem;
+  width: 100%;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.2;
+  padding-top: 2px;
+}
+
+.shortcut-capture-feedback.ok {
+  color: var(--ok);
+}
+
+.shortcut-capture-feedback.error {
+  color: var(--danger);
+}
+
+.modal-save-shortcut {
+  transition: color 300ms ease;
+}
+
+.modal-save-shortcut:disabled {
+  opacity: 1;
+  color: rgba(47, 42, 38, 0.38);
+}
+
+@media (max-width: 560px) {
+  .shortcut-build-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .shortcut-build-plus {
+    margin-top: 0;
+    justify-self: center;
+  }
 }
 
 
