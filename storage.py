@@ -149,60 +149,6 @@ DEFAULT_LABELS = {
     "k": "Details",
 }
 
-DEFAULT_LINES: dict[str, list[str]] = {
-    "q": [
-        "extreme close-up portrait, eyes and lips filling the frame",
-        "tight headshot from collarbones up, centered face",
-        "classic portrait head-and-shoulders crop",
-    ],
-    "w": [
-        "eye-level camera, natural neutral perspective",
-        "slightly low angle looking up, subtle hero feel",
-        "slightly high angle looking down, soft intimate feel",
-    ],
-    "r": [
-        "soft window light from camera left, gentle falloff",
-        "Rembrandt lighting with a triangular cheek highlight",
-        "butterfly / paramount beauty lighting from above front",
-    ],
-    "t": [
-        "facing camera square, shoulders relaxed",
-        "chin slightly down, eyes up toward lens",
-        "chin slightly up, confident open posture",
-    ],
-    "y": [
-        "seamless light gray studio backdrop",
-        "blurred city bokeh lights at night",
-        "misty forest path fading into depth",
-    ],
-    "u": [
-        "photorealistic DSLR portrait, natural skin texture",
-        "cinematic still, anamorphic lens character, filmic color",
-        "fine-art oil painting portrait, visible brushwork",
-    ],
-    "i": [
-        "long wavy hair cascading over shoulders",
-        "straight sleek shoulder-length hair",
-        "short textured pixie cut",
-    ],
-    "d": [
-        "soft closed-mouth smile, warm eyes",
-        "neutral calm expression, relaxed face",
-        "subtle smirk, confident micro-expression",
-    ],
-    "g": [
-        "simple black turtleneck, minimalist elegance",
-        "crisp white button-up shirt, collar open",
-        "tailored charcoal blazer over a tee",
-    ],
-    "k": [
-        "natural freckles across the nose and cheeks",
-        "thin metal-frame glasses",
-        "shallow depth of field, creamy bokeh",
-    ],
-}
-
-
 def format_paste_line(text: str) -> str:
     cleaned = str(text).rstrip("\r\n").rstrip()
     if cleaned.endswith(","):
@@ -314,7 +260,7 @@ def _default_shortcuts() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]
         items[sid] = {
             "id": sid,
             "label": label,
-            "lines": list(DEFAULT_LINES.get(k) or []),
+            "lines": [],
             "enabled": True,
             "shortcut": parse_shortcut(shortcut)[0],
             "placeholder": False,
@@ -327,13 +273,13 @@ def _default_shortcuts() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]
 
 
 def _blank_state() -> dict[str, Any]:
-    pages, items = _default_shortcuts()
+    pages = [{"id": _new_id("page"), "title": "Page 1", "shortcut_ids": []}]
     return {
         "enabled": True,
         "whats_new_seen": "",
         "active_page_id": pages[0]["id"],
         "pages": pages,
-        "shortcuts": items,
+        "shortcuts": {},
     }
 
 
@@ -689,6 +635,8 @@ class Store:
 
     def _migrate_from_legacy(self, raw: dict[str, Any]) -> dict[str, Any]:
         data = _blank_state()
+        data["pages"], data["shortcuts"] = _default_shortcuts()
+        data["active_page_id"] = data["pages"][0]["id"]
         data["enabled"] = bool(raw.get("enabled", True))
 
         keys_raw = raw.get("keys") or {}
