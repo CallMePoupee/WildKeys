@@ -27,6 +27,8 @@ const els = {
   deck: $("#deck"),
   pagePrevBtn: $("#pagePrevBtn"),
   pageNextBtn: $("#pageNextBtn"),
+  importShortcutsBtn: $("#importShortcutsBtn"),
+  exportShortcutsBtn: $("#exportShortcutsBtn"),
   pageIndicator: $("#pageIndicator"),
   enabledToggle: $("#enabledToggle"),
   toggleLabel: $("#toggleLabel"),
@@ -753,7 +755,7 @@ function closeDelete(confirmDelete) {
   }
 }
 
-const WHATS_NEW_VERSION = "1.2";
+const WHATS_NEW_VERSION = "1.3";
 
 function openWhatsNew() {
   if (!els.whatsNewModal) return;
@@ -1095,6 +1097,29 @@ function wire() {
   els.enabledToggle.addEventListener("change", () => toggleEnabled().catch((e) => showToast(String(e), "error")));
   els.pagePrevBtn?.addEventListener("click", () => shiftPage(-1).catch((e) => showToast(String(e), "error")));
   els.pageNextBtn?.addEventListener("click", () => shiftPage(1).catch((e) => showToast(String(e), "error")));
+  async function transferShortcuts(method) {
+    if (state.dirty || state.saving) {
+      openError("Save or discard your edits before importing or exporting shortcuts.", "Unsaved changes");
+      return;
+    }
+    els.importShortcutsBtn.disabled = true;
+    els.exportShortcutsBtn.disabled = true;
+    try {
+      const result = await call(method);
+      if (!result?.ok) openError(result?.message || "Could not transfer shortcuts.", "Shortcut transfer failed");
+      else if (!result.cancelled) {
+        if (method === "import_shortcuts") applyState(result);
+        openError(result.message, method === "import_shortcuts" ? "Import complete" : "Export complete");
+      }
+    } catch (err) {
+      openError(String(err?.message || err), "Shortcut transfer failed");
+    } finally {
+      els.importShortcutsBtn.disabled = false;
+      els.exportShortcutsBtn.disabled = false;
+    }
+  }
+  els.importShortcutsBtn?.addEventListener("click", () => transferShortcuts("import_shortcuts"));
+  els.exportShortcutsBtn?.addEventListener("click", () => transferShortcuts("export_shortcuts"));
 
   els.labelInput.addEventListener("input", markDirty);
   els.shortcutInput.addEventListener("input", () => {

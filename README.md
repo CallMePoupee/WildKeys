@@ -18,6 +18,8 @@ Because WildKeys works independently of the target application, it can be be use
 5. Press the assigned hotkey.
 6. WildKeys inserts a randomly selected line from the associated text file.
 
+Use **Export** above the shortcut deck to save your shortcuts and their lists as a JSON file. Use **Import** to add shortcuts from an export. Existing shortcuts are kept, and imported shortcuts with a key combination already in use are skipped.
+
 ## Installation
 
 Download the latest release from the [Releases page](https://github.com/CallMePoupee/WildKeys/releases).

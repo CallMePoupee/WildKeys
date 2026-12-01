@@ -335,9 +335,11 @@ button {
   grid-template-columns: 34px 1fr 34px;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px 4px;
+  padding: 6px 10px;
   border-bottom: 2px solid rgba(58, 51, 46, 0.08);
 }
+.page-nav-actions { display: flex; justify-content: center; align-items: center; gap: 8px; min-width: 0; }
+.page-nav-actions .btn { display: inline-flex; align-items: center; justify-content: center; padding: 5px 7px; font-size: 0.9rem; line-height: 1.2; white-space: nowrap; }
 
 .page-nav-btn {
   width: 34px;

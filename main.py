@@ -7,6 +7,7 @@ Close (X) hides to tray; minimize uses the taskbar as usual.
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import random
 import subprocess
@@ -22,6 +23,7 @@ from storage import (
     HOTKEY_STATUS,
     Store,
     StoreError,
+    _strict_json,
     clear_paste_events,
     take_paste_events,
     pending_insertion_alerts,
@@ -382,6 +384,38 @@ class Api:
         state = self.get_state()
         state["ok"] = True
         return state
+
+    def export_shortcuts(self) -> dict:
+        try:
+            if self._window is None:
+                raise ValueError("The application window is unavailable.")
+            selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename="WildKeys-Shortcuts.json", file_types=("JSON files (*.json)",))
+            if not selected:
+                return {"ok": True, "cancelled": True}
+            path = Path(selected if isinstance(selected, str) else selected[0])
+            if path.resolve() == self._store.path.resolve():
+                raise ValueError("Choose a different file from WildKeys' application data.")
+            data = self._store.export_shortcuts()
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            return {"ok": True, "message": f"Exported {len(data['shortcuts'])} shortcuts."}
+        except (OSError, ValueError, StoreError) as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def import_shortcuts(self) -> dict:
+        try:
+            if self._window is None:
+                raise ValueError("The application window is unavailable.")
+            selected = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("JSON files (*.json)",))
+            if not selected:
+                return {"ok": True, "cancelled": True}
+            path = Path(selected if isinstance(selected, str) else selected[0])
+            data = _strict_json(path.read_text(encoding="utf-8-sig"))
+            added, skipped = self._store.import_shortcuts(data)
+            state = self.get_state()
+            state.update({"ok": True, "message": f"Imported {added} shortcuts." + (f" Skipped {skipped} with existing key combinations." if skipped else "")})
+            return state
+        except (OSError, ValueError, StoreError, UnicodeError) as exc:
+            return {"ok": False, "message": str(exc)}
 
     def _current_hotkey_status(self) -> str:
         try:

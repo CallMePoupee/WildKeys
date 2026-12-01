@@ -766,6 +766,59 @@ class Store:
         with self._lock:
             return deepcopy(self._data)
 
+    def export_shortcuts(self) -> dict[str, Any]:
+        with self._lock:
+            self.reload_if_changed()
+            snapshot = self._data.get("armed_snapshot", {})
+            entries = []
+            for page in self._data.get("pages", []):
+                for sid in page.get("shortcut_ids", []):
+                    item = self._data["shortcuts"].get(sid)
+                    if not item or item.get("placeholder", False):
+                        continue
+                    entries.append({
+                        "label": item["label"], "shortcut": item["shortcut"],
+                        "lines": list(item.get("lines") or []),
+                        "enabled": bool(snapshot.get(sid, item.get("enabled", True))),
+                    })
+            return {"format": "wildkeys-shortcuts", "version": 1, "shortcuts": entries}
+
+    def import_shortcuts(self, raw: Any) -> tuple[int, int]:
+        if not isinstance(raw, dict) or raw.get("format") != "wildkeys-shortcuts" or raw.get("version") != 1 or not isinstance(raw.get("shortcuts"), list):
+            raise ValueError("This is not a valid WildKeys shortcuts export.")
+        entries = []
+        for entry in raw["shortcuts"]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("label"), str) or not entry["label"].strip() or not isinstance(entry.get("shortcut"), str) or not isinstance(entry.get("lines"), list) or any(not isinstance(line, str) for line in entry["lines"]) or not isinstance(entry.get("enabled"), bool):
+                raise ValueError("The export contains an invalid shortcut. No shortcuts were imported.")
+            display, binding = parse_shortcut(entry["shortcut"])
+            entries.append((entry, display, binding))
+        with self._lock:
+            self.reload_if_changed()
+            used = {shortcut_binding(item["shortcut"]) for item in self._data["shortcuts"].values() if not item.get("placeholder", False) and item.get("shortcut")}
+            additions = []
+            skipped = 0
+            for entry, display, binding in entries:
+                if binding in used:
+                    skipped += 1
+                    continue
+                used.add(binding)
+                additions.append((entry, display))
+            if not additions:
+                return 0, skipped
+            pages = self._data["pages"]
+            slots = [sid for page in pages for sid in page["shortcut_ids"] if self._data["shortcuts"][sid].get("placeholder", False)]
+            for entry, display in additions:
+                sid = slots.pop(0) if slots else _new_id("sc")
+                if sid not in self._data["shortcuts"]:
+                    pages[-1]["shortcut_ids"].append(sid)
+                enabled = entry["enabled"]
+                self._data["shortcuts"][sid] = {"id": sid, "label": entry["label"].strip(), "shortcut": display, "lines": list(entry["lines"]), "enabled": enabled if self._data.get("enabled", True) else False, "placeholder": False, "page_id": "", "order": 0}
+                if not self._data.get("enabled", True):
+                    self._data.setdefault("armed_snapshot", {})[sid] = enabled
+            self._enforce_layout()
+            self._write()
+            return len(additions), skipped
+
     def is_enabled(self) -> bool:
         with self._lock:
             return bool(self._data.get("enabled", True))
