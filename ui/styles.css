@@ -181,6 +181,26 @@ button {
   padding-right: 10px;
 }
 
+.version-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  box-shadow: 2px 2px 0 var(--shadow);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.version-button:hover { background: #ebe3d6; }
+.version-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.version-button svg { width: 14px; height: 14px; flex: 0 0 14px; }
+
 /* Same chrome as modal close — shared .modal-close look */
 .win-chrome.modal-close {
   width: 28px;
@@ -368,7 +388,18 @@ button {
 
 .panel-head.deck-head .toggle {
   flex-shrink: 0;
+  box-sizing: border-box;
+  width: 152px;
+  height: 42px;
 }
+
+.panel-head.deck-head .toggle-track { flex: 0 0 42px; }
+.panel-head.deck-head .toggle-label { white-space: nowrap; }
+
+#errorModalLead { white-space: pre-line; }
+.report-link { align-self: flex-start; width: fit-content; text-decoration: none; color: inherit; }
+.report-link[hidden] { display: none; }
+#errorModal .report-link { margin-top: 12px; }
 
 .panel-head h2 {
   margin: 0;
@@ -390,8 +421,8 @@ button {
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  overflow: auto;
+  gap: 3px;
+  overflow: hidden;
   justify-content: center;
 }
 
@@ -420,15 +451,29 @@ button {
 }
 
 .deck-foot {
-  flex-shrink: 0;
+  position: relative;
+  box-sizing: border-box;
+  flex: 0 0 112px;
+  height: 112px;
+  overflow: hidden;
   margin: 0;
-  padding: 10px 14px 12px;
+  padding: 8px 14px 30px;
   border-top: 2px solid rgba(58, 51, 46, 0.12);
   font-size: 0.84rem;
   font-weight: 500;
   color: var(--ink-soft);
   line-height: 1.4;
 }
+.deck-tip[hidden] { display: none; }
+.deck-foot .tip-link { position: absolute; left: 14px; bottom: 8px; display: inline-flex; padding: 4px 10px; }
+.tip-next {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  padding: 4px 10px;
+}
+.tip-next:focus-visible { outline: 2px solid var(--accent); }
+.tip-next-icon { width: 0.85em; height: 0.85em; margin-left: 4px; vertical-align: -0.05em; }
 
 .deck-row {
   display: flex;
@@ -437,13 +482,78 @@ button {
   gap: 8px;
   width: 100%;
   min-width: 0;
-  flex: 0 0 auto;
-  height: 40px;
+  flex: 1 1 40px;
+  min-height: 0;
+  max-height: 40px;
 }
 
 .deck-row.key-off .card,
 .deck-row.key-off .key-combo {
   opacity: 0.62;
+}
+
+.row-drag {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 23px;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+}
+.row-drag:hover:not(:disabled) { background: rgba(58, 51, 46, 0.1); }
+.row-drag:disabled { visibility: hidden; }
+.row-drag:focus-visible { outline: 2px solid var(--accent); }
+.reordering, .reordering * { cursor: grabbing !important; user-select: none; }
+.deck-row.drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+.deck-row.drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
+.drag-ghost {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  padding: 7px 12px;
+  border: var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  box-shadow: 3px 3px 0 var(--shadow);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.row-delete {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  border: var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  box-shadow: 2px 2px 0 var(--shadow);
+  cursor: pointer;
+}
+
+.row-delete:hover:not(:disabled) {
+  background: #ebe3d6;
+}
+
+.row-delete:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.row-delete img {
+  width: 100%;
+  height: 100%;
+}
+
+.row-delete:disabled {
+  visibility: hidden;
 }
 
 .card {
@@ -807,12 +917,11 @@ button {
 
 .line-gutter {
   --gutter-pad-x: 8px;
-  --digits: 1;
   position: relative;
   z-index: 3;
   flex: 0 0 auto;
   /* Digit block width + equal padding on both sides */
-  width: calc(var(--digits) * 1ch + (2 * var(--gutter-pad-x)));
+  width: calc(5ch + (2 * var(--gutter-pad-x)) + 2px);
   box-sizing: border-box;
   padding: 11px var(--gutter-pad-x);
   margin: 0;

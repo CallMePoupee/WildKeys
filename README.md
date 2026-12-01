@@ -20,9 +20,12 @@ Because WildKeys works independently of the target application, it can be be use
 
 ## Installation
 
-1. Download the latest release from the **Releases** page.
-2. Run `WildKeys.exe`.
-3. Configure your wildcard files and hotkeys.
+Download the latest release from the [Releases page](https://github.com/CallMePoupee/WildKeys/releases).
+
+- **Installer:** Run `WildKeys-Setup.exe` and follow the installation instructions.
+- **Portable:** Extract `WildKeys-Portable.zip` and run `WildKeys.exe` from the extracted folder. Keep the accompanying `_internal` folder next to the executable.
+
+Both versions store your shortcut data in `%LOCALAPPDATA%\WildKeys`.
 
 ## Requirements
 

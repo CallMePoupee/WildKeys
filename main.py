@@ -7,6 +7,7 @@ Close (X) hides to tray; minimize uses the taskbar as usual.
 from __future__ import annotations
 
 import atexit
+import os
 import random
 import subprocess
 import sys
@@ -20,6 +21,11 @@ from paths import data_dir, install_dir, is_frozen, resource_dir
 from storage import (
     HOTKEY_STATUS,
     Store,
+    StoreError,
+    clear_paste_events,
+    take_paste_events,
+    pending_insertion_alerts,
+    acknowledge_insertion_alert,
     format_paste_line,
     hotkey_status_text,
     read_status,
@@ -32,6 +38,16 @@ UI_PATH = resource_dir() / "ui" / "index.html"
 ICON_PATH = resource_dir() / "ui" / "logo.ico"
 WORKER_PATH = APP_DIR / "worker.py"
 STOP_PATH = data_dir() / "worker.stop"
+SHOW_PATH = data_dir() / "show.request"
+
+
+def _listen_for_show_requests(stop: threading.Event, show) -> None:
+    while not stop.wait(0.25):
+        try:
+            SHOW_PATH.unlink()
+        except (FileNotFoundError, OSError):
+            continue
+        show()
 
 
 class Api:
@@ -45,7 +61,12 @@ class Api:
 
     def __init__(self) -> None:
         self._store = Store()
+        clear_paste_events()
+        self._paste_lock = threading.Lock()
         self._worker: subprocess.Popen | None = None
+        self._worker_lock = threading.Lock()
+        self._worker_shutdown = False
+        self._worker_starting = False
         self._last_ui_status = "Ready"
         self._window: webview.Window | None = None
         self._tray: object | None = None
@@ -79,14 +100,12 @@ class Api:
         tray = self._tray
         if tray is not None:
             try:
-                tray.hide_to_tray()  # type: ignore[attr-defined]
-            except Exception:
-                pass
+                if not tray.hide_to_tray():  # type: ignore[attr-defined]
+                    return {"ok": False, "message": "The notification icon could not start. WildKeys is still open."}
+            except Exception as exc:
+                return {"ok": False, "message": f"Could not hide WildKeys: {exc}"}
         elif self._window is not None:
-            try:
-                self._window.hide()
-            except Exception:
-                pass
+            return {"ok": False, "message": "The notification icon is not ready. WildKeys is still open."}
         return {"ok": True}
 
     def window_is_maximized(self) -> dict:
@@ -164,16 +183,21 @@ class Api:
             )
         return {
             "enabled": snap["enabled"],
+            "whatsNewSeen": snap.get("whats_new_seen", ""),
             "status": message,
             "statusTs": status.get("ts") or 0,
             "revision": self._store.revision(),
             "hotkeysRunning": self._worker_alive(),
+            "hotkeysStarting": self._worker_starting,
             "pages": pages,
             "activePageId": active_page_id,
             "activePageIndex": active_page_index,
             "pageCount": len(pages),
             "cards": cards,
         }
+
+    def dismiss_whats_new(self, version: str) -> None:
+        self._store.set_whats_new_seen(str(version))
 
     def get_key(self, key: str) -> dict:
         """Full list body for one shortcut (lazy-loaded by the editor)."""
@@ -211,16 +235,34 @@ class Api:
             enabled = self._store.is_enabled()
         except Exception:
             pass
+        pastes = []
+        alerts = []
+        with self._paste_lock:
+            try:
+                pastes = take_paste_events()
+                alerts = pending_insertion_alerts()
+            except Exception:
+                pass
         return {
             "status": status.get("message") or self._last_ui_status,
             "statusTs": status.get("ts") or 0,
             "revision": rev,
             "enabled": enabled,
             "hotkeysRunning": self._worker_alive(),
+            "hotkeysStarting": self._worker_starting,
             "paste": status.get("paste") or "",
             "pasteTs": status.get("paste_ts") or 0,
             "pasteKey": status.get("paste_key") or "",
+            "pastes": pastes,
+            "alerts": alerts,
         }
+
+    def acknowledge_alert(self, alert_id: int) -> None:
+        acknowledge_insertion_alert(int(alert_id))
+
+    def quit_app(self) -> None:
+        if self._tray is not None:
+            self._tray.quit_now()
 
     def set_enabled(self, enabled: bool) -> dict:
         self._store.set_enabled(bool(enabled))
@@ -259,6 +301,8 @@ class Api:
         key = str(key or "").strip()
         shortcut = str(shortcut or "").strip()
         ok, code, message = self._store.validate_shortcut(shortcut, current_id=key)
+        if ok and message.lower().endswith("+tab"):
+            return {"ok": False, "code": "invalid", "message": "Tab changes focus in other apps. Choose a different key."}
         return {
             "ok": bool(ok),
             "code": code,
@@ -310,6 +354,10 @@ class Api:
         self._store.set_active_page(str(page_id or "").strip())
         return self.get_state()
 
+    def move_shortcut(self, shortcut_id: str, target_id: str, after: bool = False) -> dict:
+        self._store.move_shortcut(str(shortcut_id), str(target_id), bool(after))
+        return self.get_state()
+
     def create_page(self, title: str = "") -> dict:
         self._store.create_page(title)
         state = self.get_state()
@@ -347,11 +395,23 @@ class Api:
         return self._worker is not None and self._worker.poll() is None
 
     def _ensure_worker_async(self) -> None:
-        if self._worker_alive():
+        if self._worker_alive() or self._worker_starting or self._worker_shutdown:
             return
-        threading.Thread(target=self._ensure_worker, daemon=True).start()
+        self._worker_starting = True
+        def start_worker() -> None:
+            try:
+                self._ensure_worker()
+            finally:
+                self._worker_starting = False
+        threading.Thread(target=start_worker, daemon=True).start()
 
     def _ensure_worker(self) -> None:
+        with self._worker_lock:
+            if self._worker_shutdown:
+                return
+            self._start_worker_locked()
+
+    def _start_worker_locked(self) -> None:
         if self._worker_alive():
             return
         try:
@@ -367,9 +427,9 @@ class Api:
         try:
             if is_frozen():
                 # Same packaged exe, worker entry via --worker
-                cmd = [sys.executable, "--worker"]
+                cmd = [sys.executable, "--worker", "--ui-pid", str(os.getpid())]
             else:
-                cmd = [sys.executable, str(WORKER_PATH)]
+                cmd = [sys.executable, str(WORKER_PATH), "--ui-pid", str(os.getpid())]
             self._worker = subprocess.Popen(
                 cmd,
                 cwd=str(APP_DIR),
@@ -383,6 +443,11 @@ class Api:
             write_status(f"Could not start worker: {exc}")
 
     def _stop_worker(self) -> None:
+        with self._worker_lock:
+            self._worker_shutdown = True
+            self._stop_worker_locked()
+
+    def _stop_worker_locked(self) -> None:
         try:
             STOP_PATH.parent.mkdir(parents=True, exist_ok=True)
             STOP_PATH.write_text("1", encoding="utf-8")
@@ -424,9 +489,16 @@ class TrayController:
         self._thread: threading.Thread | None = None
         self._allow_close = False
         self._started = False
+        self._start_lock = threading.Lock()
 
     def start(self) -> None:
+        with self._start_lock:
+            self._start_locked()
+
+    def _start_locked(self) -> None:
         if self._started:
+            return
+        if self._thread is not None and self._thread.is_alive():
             return
         try:
             import pystray
@@ -449,13 +521,22 @@ class TrayController:
         )
         self._icon = pystray.Icon("WildKeys", image, "WildKeys", menu)
 
+        ready = threading.Event()
+        def setup_icon(icon) -> None:
+            icon.visible = True
+            self._started = True
+            ready.set()
+
         def run_icon() -> None:
             assert self._icon is not None
-            self._icon.run()
+            try:
+                self._icon.run(setup=setup_icon)
+            finally:
+                self._started = False
 
         self._thread = threading.Thread(target=run_icon, daemon=True)
         self._thread.start()
-        self._started = True
+        self._started = ready.wait(2) and self._thread.is_alive()
 
     def stop(self) -> None:
         if self._icon is not None:
@@ -466,13 +547,16 @@ class TrayController:
             self._icon = None
         self._started = False
 
-    def hide_to_tray(self) -> None:
-        try:
-            self.window.hide()
-        except Exception:
-            pass
+    def hide_to_tray(self) -> bool:
         if not self._started:
             self.start()
+        if not self._started:
+            return False
+        try:
+            self.window.hide()
+            return True
+        except Exception:
+            return False
 
     def show_window(self) -> None:
         try:
@@ -496,6 +580,13 @@ class TrayController:
             pass
 
     def _on_quit(self, _icon=None, _item=None) -> None:
+        self.show_window()
+        try:
+            self.window.evaluate_js("window.dispatchEvent(new Event('wildkeys-quit-request'))")
+        except Exception:
+            pass
+
+    def quit_now(self) -> None:
         self._allow_close = True
         self.stop()
         self.api.shutdown()
@@ -518,8 +609,7 @@ class TrayController:
         if not self._started:
             self.start()
         if not self._started:
-            self.api.shutdown()
-            return True
+            return False
         self.hide_to_tray()
         return False
 
@@ -535,7 +625,15 @@ def main() -> int:
     except OSError:
         pass
 
-    api = Api()
+    try:
+        api = Api()
+    except StoreError as exc:
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, str(exc), "WildKeys — data error", 0x10)
+        else:
+            print(str(exc), file=sys.stderr)
+        return 1
     atexit.register(api.shutdown)
 
     window = webview.create_window(
@@ -552,6 +650,8 @@ def main() -> int:
     )
 
     tray = TrayController(window, api)
+    stop_show_listener = threading.Event()
+
     # Private attrs only — pywebview must not walk these when building JS API
     api._window = window
     api._tray = tray
@@ -562,6 +662,7 @@ def main() -> int:
     window.events.closing += on_closing
 
     def on_loaded() -> None:
+        threading.Thread(target=_listen_for_show_requests, args=(stop_show_listener, tray.show_window), daemon=True).start()
         def _tray_later() -> None:
             time.sleep(0.4)
             try:
@@ -584,6 +685,7 @@ def main() -> int:
     except Exception:
         webview.start(**start_kwargs)
 
+    stop_show_listener.set()
     tray.stop()
     api.shutdown()
     return 0
@@ -602,5 +704,9 @@ if __name__ == "__main__":
     from single_instance import claim as _claim
 
     if not _claim("ui"):
+        try:
+            SHOW_PATH.write_text("show", encoding="utf-8")
+        except OSError:
+            pass
         raise SystemExit(0)
     raise SystemExit(main())

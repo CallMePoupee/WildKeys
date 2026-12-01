@@ -6,6 +6,8 @@ Built as WildKeys-Setup.exe via build.bat.
 from __future__ import annotations
 
 import os
+import json
+import base64
 import shutil
 import sys
 import threading
@@ -51,6 +53,8 @@ def create_shortcut(lnk_path: Path, target: Path, workdir: Path, icon: Path, des
         shortcut.IconLocation = str(icon)
         shortcut.Description = desc
         shortcut.save()
+        if not lnk_path.is_file():
+            raise OSError(f"Shortcut was not created: {lnk_path}")
         return
     except Exception:
         pass
@@ -60,6 +64,7 @@ def create_shortcut(lnk_path: Path, target: Path, workdir: Path, icon: Path, des
     import tempfile
 
     script = (
+        "$ErrorActionPreference = 'Stop'\n"
         f"$ws = New-Object -ComObject WScript.Shell\n"
         f"$s = $ws.CreateShortcut({_ps_quote(str(lnk_path))})\n"
         f"$s.TargetPath = {_ps_quote(str(target))}\n"
@@ -83,9 +88,11 @@ def create_shortcut(lnk_path: Path, target: Path, workdir: Path, icon: Path, des
                 "-File",
                 ps1,
             ],
-            check=False,
+            check=True,
             capture_output=True,
         )
+        if not lnk_path.is_file():
+            raise OSError(f"Shortcut was not created: {lnk_path}")
     finally:
         try:
             os.unlink(ps1)
@@ -97,22 +104,63 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def write_uninstall(install_dir: Path) -> None:
+def write_uninstall(install_dir: Path, payload: Path) -> None:
+    manifest_path = install_dir / "WildKeys-install-files.json"
+    files = {p.relative_to(payload).as_posix() for p in payload.rglob("*") if p.is_file()}
+    if manifest_path.is_file():
+        try:
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(previous, list):
+                files.update(p for p in previous if isinstance(p, str) and p)
+        except (OSError, ValueError):
+            pass
+    manifest_path.write_text(json.dumps(sorted(files), ensure_ascii=True), encoding="utf-8")
+    script = install_dir / "Uninstall WildKeys.ps1"
+    script.write_text(r'''$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
+$prefix = $root + '\'
+$manifest = Join-Path $root 'WildKeys-install-files.json'
+$files = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+$directories = @{}
+foreach ($relative in $files) {
+    if ([IO.Path]::IsPathRooted($relative)) { throw 'Invalid installation manifest' }
+    $path = [IO.Path]::GetFullPath((Join-Path $root $relative))
+    if (-not $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid installation manifest' }
+    $parent = [IO.Path]::GetDirectoryName($path)
+    while ($parent -and $parent -ne $root) {
+        if (Test-Path -LiteralPath $parent) {
+            if ((Get-Item -LiteralPath $parent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Cannot uninstall through a linked folder' }
+        }
+        $directories[$parent] = $true
+        $parent = [IO.Path]::GetDirectoryName($parent)
+    }
+    if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
+}
+foreach ($dir in ($directories.Keys | Sort-Object Length -Descending)) {
+    if ((Test-Path -LiteralPath $dir -PathType Container) -and -not (Get-ChildItem -LiteralPath $dir -Force | Select-Object -First 1)) {
+        Remove-Item -LiteralPath $dir -Force
+    }
+}
+Remove-Item -LiteralPath $manifest -Force
+''', encoding="utf-8")
     uninst = install_dir / "Uninstall WildKeys.bat"
     uninst.write_text(
         "\r\n".join(
             [
                 "@echo off",
                 "setlocal",
-                f'set "INST={install_dir}"',
                 'echo Uninstalling WildKeys...',
                 'taskkill /IM WildKeys.exe /F >nul 2>&1',
                 'timeout /t 1 /nobreak >nul',
                 'del /q "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\WildKeys.lnk" >nul 2>&1',
                 'del /q "%USERPROFILE%\\Desktop\\WildKeys.lnk" >nul 2>&1',
-                'rmdir /s /q "%INST%"',
+                'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Uninstall WildKeys.ps1"',
+                'if errorlevel 1 (echo Uninstall failed. Remaining files were kept. & pause & exit /b 1)',
+                'del /q "%~dp0Uninstall WildKeys.ps1"',
                 "echo Done. Your lists in %%LOCALAPPDATA%%\\WildKeys were kept.",
+                'echo Other files in the install folder were kept.',
                 "pause",
+                'del /q "%~f0"',
                 "endlocal",
                 "",
             ]
@@ -125,6 +173,20 @@ class InstallApi:
     def __init__(self) -> None:
         self._busy = False
         self._last_error = ""
+        self._window = None
+
+    def window_minimize(self) -> None:
+        if self._window is not None:
+            self._window.minimize()
+
+    def window_drag_start(self) -> dict:
+        if self._window is None:
+            return {"x": 0, "y": 0}
+        return {"x": int(self._window.x or 0), "y": int(self._window.y or 0)}
+
+    def window_drag_move(self, x: int, y: int) -> None:
+        if self._window is not None:
+            self._window.move(int(x), int(y))
 
     def get_defaults(self) -> dict:
         d = default_install_dir()
@@ -189,15 +251,18 @@ class InstallApi:
             if not exe_src.exists():
                 raise FileNotFoundError(f"WildKeys.exe not in payload:\n{src}")
 
+            if target.exists() and any(target.iterdir()):
+                if not (target / "WildKeys.exe").is_file() or not (target / "Uninstall WildKeys.bat").is_file():
+                    raise ValueError("Choose an empty folder or an existing WildKeys installation folder.")
+            if target.resolve() == src.resolve():
+                raise ValueError("The installation folder cannot be the installer payload folder.")
             target.mkdir(parents=True, exist_ok=True)
 
-            # Copy tree (replace previous install)
+            # Update application files while preserving unrelated existing files.
             for item in src.iterdir():
                 dest = target / item.name
                 if item.is_dir():
-                    if dest.exists():
-                        shutil.rmtree(dest, ignore_errors=True)
-                    shutil.copytree(item, dest)
+                    shutil.copytree(item, dest, dirs_exist_ok=True)
                 else:
                     shutil.copy2(item, dest)
 
@@ -208,41 +273,39 @@ class InstallApi:
             if not icon.exists():
                 icon = exe
 
-            write_uninstall(target)
+            write_uninstall(target, src)
+            warnings = []
 
             if start_menu:
-                sm = start_menu_dir()
-                sm.mkdir(parents=True, exist_ok=True)
-                create_shortcut(
-                    sm / "WildKeys.lnk",
-                    exe,
-                    target,
-                    icon,
-                    "WildKeys",
-                )
+                try:
+                    sm = start_menu_dir()
+                    sm.mkdir(parents=True, exist_ok=True)
+                    create_shortcut(sm / "WildKeys.lnk", exe, target, icon, "WildKeys")
+                except Exception as exc:
+                    warnings.append(f"Start Menu shortcut could not be created: {exc}")
 
             if desktop:
-                create_shortcut(
-                    desktop_dir() / "WildKeys.lnk",
-                    exe,
-                    target,
-                    icon,
-                    "WildKeys",
-                )
+                try:
+                    create_shortcut(desktop_dir() / "WildKeys.lnk", exe, target, icon, "WildKeys")
+                except Exception as exc:
+                    warnings.append(f"Desktop shortcut could not be created: {exc}")
 
             if launch:
                 try:
                     os.startfile(str(exe))  # type: ignore[attr-defined]
-                except Exception:
-                    pass
+                except Exception as exc:
+                    warnings.append(f"WildKeys could not be launched: {exc}")
 
             return {
                 "ok": True,
-                "message": f"Installed to:\n{target}",
+                "message": f"Installed to:\n{target}" + ("\n\n" + "\n".join(warnings) if warnings else ""),
+                "warnings": warnings,
                 "installDir": str(target),
             }
         except Exception as exc:
             self._last_error = f"{exc}\n{traceback.format_exc()}"
+            if getattr(exc, "winerror", None) == 32 or "winerror 32" in str(exc).lower():
+                return {"ok": False, "message": "WildKeys couldn't update a file because it's currently in use. Please close WildKeys, including its system tray icon, and try installing again. If the problem continues, close any other program using the installation folder."}
             return {"ok": False, "message": str(exc)}
         finally:
             self._busy = False
@@ -293,6 +356,8 @@ INSTALL_HTML = r"""<!DOCTYPE html>
       -webkit-font-smoothing: antialiased;
     }
     body {
+      display: flex;
+      flex-direction: column;
       background:
         radial-gradient(1200px 600px at 10% -10%, rgba(196, 120, 90, 0.12), transparent 55%),
         radial-gradient(900px 500px at 100% 0%, rgba(111, 143, 122, 0.10), transparent 50%),
@@ -304,12 +369,31 @@ INSTALL_HTML = r"""<!DOCTYPE html>
       border: none;
       background: none;
     }
+    .titlebar {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 52px; flex: 0 0 52px; padding-left: 14px;
+      background: rgba(240, 233, 223, 0.72);
+      border-bottom: 2px solid rgba(58, 51, 46, 0.12);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand img { width: 36px; height: 36px; object-fit: contain; pointer-events: none; }
+    .brand-text h1 { margin: 0; font-size: 1.15rem; line-height: 1; }
+    .brand-text p { margin: 2px 0 0; color: rgba(58, 51, 46, 0.55); font-size: 0.72rem; font-weight: 500; }
+    .win-controls { display: flex; align-items: center; gap: 8px; padding-right: 10px; }
+    .win-control {
+      width: 28px; height: 28px; padding: 0; display: grid; place-items: center;
+      border: 2px solid var(--line); border-radius: 8px; background: var(--surface-2);
+      box-shadow: 2px 2px 0 var(--shadow);
+    }
+    .win-control:hover { background: #ebe3d6; }
+    .win-control svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2; }
     .shell {
-      height: 100%;
+      flex: 1;
+      min-height: 0;
       display: flex;
       flex-direction: column;
       padding: 20px 22px 16px;
-      overflow: hidden;
+      overflow-y: auto;
     }
     h1 {
       margin: 0 0 4px;
@@ -500,9 +584,17 @@ INSTALL_HTML = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
+  <header class="titlebar" id="titlebar">
+    <div class="brand">
+      <img src="__INSTALLER_LOGO__" alt="" draggable="false" />
+      <div class="brand-text"><h1>Install WildKeys</h1><p>by Charlotte Chapdelaine</p></div>
+    </div>
+    <div class="win-controls" aria-label="Window controls">
+      <button type="button" class="win-control" id="winMin" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg></button>
+      <button type="button" class="win-control" id="winClose" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" /></svg></button>
+    </div>
+  </header>
   <div class="shell">
-    <h1>Install WildKeys</h1>
-    <p class="by">by Charlotte Chapdelaine</p>
     <div class="card">
       <label class="field">
         Install folder
@@ -592,6 +684,39 @@ INSTALL_HTML = r"""<!DOCTYPE html>
     };
 
     $("cancel").onclick = () => { api("quit").catch(() => window.close()); };
+    $("winClose").onclick = $("cancel").onclick;
+    $("winMin").onclick = () => { api("window_minimize").catch(() => {}); };
+    let drag = null, dragSequence = 0, moving = false, pendingMove = null;
+    const bar = $("titlebar");
+    bar.addEventListener("pointerdown", async (e) => {
+      if (e.button !== 0 || e.target.closest("button")) return;
+      const sequence = ++dragSequence;
+      const x = e.screenX, y = e.screenY, pointerId = e.pointerId;
+      try {
+        const pos = await api("window_drag_start");
+        if (sequence !== dragSequence) return;
+        drag = {x, y, pointerId, startX: pos.x, startY: pos.y};
+      } catch (_) { drag = null; }
+    });
+    async function flushMove() {
+      if (moving || !pendingMove) return;
+      moving = true;
+      const move = pendingMove;
+      pendingMove = null;
+      try { await api("window_drag_move", move.x, move.y); } catch (_) {} finally {
+        moving = false;
+        if (drag && pendingMove) flushMove();
+      }
+    }
+    bar.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.pointerId || !(e.buttons & 1)) return;
+      pendingMove = {x: drag.startX + e.screenX - drag.x, y: drag.startY + e.screenY - drag.y};
+      flushMove();
+    });
+    function stopDrag() { dragSequence++; drag = null; pendingMove = null; }
+    window.addEventListener("pointerup", stopDrag);
+    window.addEventListener("pointercancel", stopDrag);
+    window.addEventListener("blur", stopDrag);
     $("install").onclick = async () => {
       installBtn.disabled = true;
       setMsg("Installing…");
@@ -604,7 +729,7 @@ INSTALL_HTML = r"""<!DOCTYPE html>
           $("launch").checked
         );
         if (res && res.ok) {
-          setMsg(res.message || "Installed.", "ok");
+          setMsg(res.message || "Installed.", res.warnings?.length ? "err" : "ok");
           setButtonLabel(installBtn, "Installed");
           setButtonLabel(cancelBtn, "Close");
           installBtn.disabled = true;
@@ -633,8 +758,6 @@ def main() -> int:
         html_path = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "install.html"
     else:
         html_path = Path(__file__).with_name("install.html")
-    html_path.write_text(INSTALL_HTML, encoding="utf-8")
-
     icon = None
     for candidate in (
         _payload_root() / "_internal" / "ui" / "logo.ico",
@@ -645,7 +768,10 @@ def main() -> int:
             icon = str(candidate)
             break
 
-    webview.create_window(
+    logo_data = "data:image/x-icon;base64," + base64.b64encode(Path(icon).read_bytes()).decode("ascii") if icon else ""
+    html_path.write_text(INSTALL_HTML.replace("__INSTALLER_LOGO__", logo_data), encoding="utf-8")
+
+    api._window = webview.create_window(
         "Install WildKeys",
         url=html_path.as_uri(),
         js_api=api,
@@ -654,6 +780,8 @@ def main() -> int:
         resizable=False,
         background_color="#E6DED2",
         text_select=False,
+        frameless=True,
+        easy_drag=False,
     )
     kwargs = {"gui": "edgechromium", "debug": False}
     if icon:

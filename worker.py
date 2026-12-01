@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import time
+import argparse
 from pathlib import Path
 
 # Ensure imports work when launched as a script
@@ -22,6 +23,10 @@ STOP_PATH = data_dir() / "worker.stop"
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--worker", action="store_true")
+    parser.add_argument("--ui-pid", type=int, default=0)
+    args = parser.parse_args()
     try:
         if STOP_PATH.exists():
             STOP_PATH.unlink()
@@ -29,7 +34,7 @@ def main() -> int:
         pass
 
     store = Store()
-    engine = HotkeyEngine(store)
+    engine = HotkeyEngine(store, ui_pid=args.ui_pid)
     write_status("Worker starting…")
 
     try:
@@ -50,8 +55,8 @@ def main() -> int:
         if STOP_PATH.exists():
             break
         try:
-            if store.reload_if_changed():
-                engine.refresh_bindings()
+            store.reload_if_changed()
+            engine.refresh_bindings()
         except Exception:
             pass
         time.sleep(0.35)

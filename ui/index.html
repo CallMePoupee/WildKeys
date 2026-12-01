@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WildKeys</title>
   <link rel="icon" href="logo.ico" type="image/x-icon" />
-  <link rel="stylesheet" href="styles.css?v=icon-pad28" />
+  <link rel="stylesheet" href="styles.css?v=fixed-deck-tips" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
@@ -41,6 +41,11 @@
 
       <div class="titlebar-right">
         <div class="win-controls" aria-label="Window controls">
+          <button type="button" class="version-button" id="versionButton" title="What's new in version 1.2">
+            <!-- Font Awesome Free 7, circle-info, CC BY 4.0: https://fontawesome.com/license/free -->
+            <svg aria-hidden="true" viewBox="0 0 512 512"><path fill="currentColor" d="M256 512a256 256 0 1 0 0-512 256 256 0 1 0 0 512zM224 160a32 32 0 1 1 64 0 32 32 0 1 1 -64 0zm-8 64l48 0c13.3 0 24 10.7 24 24l0 88 8 0c13.3 0 24 10.7 24 24s-10.7 24-24 24l-80 0c-13.3 0-24-10.7-24-24s10.7-24 24-24l24 0 0-64-24 0c-13.3 0-24-10.7-24-24s10.7-24 24-24z"/></svg>
+            Version 1.2
+          </button>
           <button type="button" class="modal-close win-chrome" id="winMin" title="Minimize" aria-label="Minimize">
             <img class="chrome-icon" src="minimize.svg" width="10" height="10" alt="" draggable="false" />
           </button>
@@ -76,10 +81,14 @@
           </button>
         </div>
         <div class="deck" id="deck" role="list"></div>
-        <p class="deck-foot">
-          Each shortcut above can be assigned a list of text entries (right pane).<br />
-          Press the assigned hotkey to paste a random line from that list into the currently focused text field.
-        </p>
+        <div class="deck-foot" id="deckTips">
+          <div class="deck-tip"><strong>TIPS :</strong> Each shortcut above can be assigned a list of text entries (right pane). Press the assigned hotkey to paste a random line from that list into any focused text field.</div>
+          <div class="deck-tip" hidden><strong>TIPS :</strong> Found a bug or need help?<br />Click the button below to contact us on GitHub.<br /><a class="btn ghost report-link tip-link" href="https://github.com/CallMePoupee/WildKeys" target="_blank" rel="noopener noreferrer">Open Github Repository</a></div>
+          <div class="deck-tip" hidden><strong>TIPS :</strong> Drag a shortcut onto the previous or next page arrow icon to move it to a different page.</div>
+          <div class="deck-tip" hidden><strong>TIPS :</strong> Don't feed the bear!</div>
+          <!-- Font Awesome Free 7, arrow-right, CC BY 4.0: https://fontawesome.com/license/free -->
+          <button type="button" class="btn ghost tip-next" id="nextTipBtn">Next tip <svg class="tip-next-icon" aria-hidden="true" viewBox="0 0 448 512"><path fill="currentColor" d="M438.6 278.6c12.5-12.5 12.5-32.8 0-45.3l-160-160c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L338.7 224 32 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l306.7 0-105.4 105.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0l160-160z"/></svg></button>
+        </div>
       </section>
 
       <aside class="editor-panel" id="editorPanel">
@@ -172,7 +181,7 @@
         </button>
       </header>
       <div class="modal-body">
-        <p class="modal-lead">You have unsaved changes on this list.<br />Discard them and switch, or keep editing?</p>
+        <p class="modal-lead">You have unsaved changes on this list.<br />Discard them and continue, or keep editing?</p>
       </div>
       <footer class="modal-actions">
         <button type="button" class="btn ghost" id="unsavedKeepBtn">Keep editing</button>
@@ -192,6 +201,7 @@
       </header>
       <div class="modal-body">
         <p class="modal-lead" id="errorModalLead">Please enter a list name before saving.</p>
+        <a class="btn ghost report-link" id="errorReport" href="https://github.com/CallMePoupee/WildKeys" target="_blank" rel="noopener noreferrer" hidden>Open Github Repository</a>
       </div>
       <footer class="modal-actions">
         <button type="button" class="btn primary" id="errorModalOk">OK</button>
@@ -222,16 +232,18 @@
     <div class="modal-backdrop" data-close-whats-new="1"></div>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="whatsNewTitle">
       <header class="modal-head">
-        <h2 id="whatsNewTitle">What’s New</h2>
+        <h2 id="whatsNewTitle">What’s New in 1.2</h2>
         <button type="button" class="modal-close" id="whatsNewClose" aria-label="Close">
           <img class="chrome-icon" src="x.svg" width="10" height="10" alt="" draggable="false" />
         </button>
       </header>
       <div class="modal-body">
-        <p class="modal-lead">New in this version:</p>
+        <p class="modal-lead">New in version 1.2:</p>
         <ul class="whats-new-list">
-          <li>Create many more shortcuts than the previous limit of 10 slots.</li>
-          <li>Customize your shortcuts by choosing your own key combinations.</li>
+          <li>Drag shortcuts to reorder them or move them between pages.</li>
+          <li>Browse helpful tips beneath the shortcut deck.</li>
+          <li>The Windows key now appears as Win when choosing a shortcut.</li>
+          <li>Fixed some minor bugs.</li>
         </ul>
         <label class="whats-new-optout" for="whatsNewDontShow">
           <input type="checkbox" id="whatsNewDontShow" />
@@ -264,8 +276,9 @@
               <span class="key-badge mod">Ctrl</span>
               <span class="key-badge mod">Alt</span>
               <span class="key-badge mod">Shift</span>
+              <span class="key-badge mod">Win</span>
             </div>
-            <p class="shortcut-help-note">You can use up to 3</p>
+            <p class="shortcut-help-note">Use at least one</p>
           </div>
 
           <div class="shortcut-build-plus" aria-hidden="true">+</div>
@@ -276,6 +289,7 @@
               <span class="key-badge letter">A-Z</span>
               <span class="key-badge letter">0-9</span>
               <span class="key-badge letter">F1-F24</span>
+              <span class="key-badge letter">Space, arrows…</span>
             </div>
             <p class="shortcut-help-note">You must use only one</p>
           </div>

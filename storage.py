@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import uuid
 from copy import deepcopy
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -13,13 +15,70 @@ from paths import data_dir
 
 DATA_PATH = data_dir() / "lists.json"
 STATUS_PATH = data_dir() / "status.json"
+PASTE_PATH = data_dir() / "paste-events.jsonl"
+PASTE_DB = data_dir() / "paste-events.sqlite"
+
+
+def _strict_json(text: str) -> Any:
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON key: {key}")
+            result[key] = value
+        return result
+    return json.loads(text, object_pairs_hook=unique_pairs)
+
+
+def _paste_connection() -> sqlite3.Connection:
+    db = sqlite3.connect(PASTE_DB, timeout=5)
+    db.execute("PRAGMA secure_delete=ON")
+    db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, text TEXT, key TEXT, ts REAL)")
+    db.execute("CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL)")
+    return db
+
+
+def clear_paste_events() -> None:
+    with closing(_paste_connection()) as db, db:
+        db.execute("DELETE FROM events")
+    if PASTE_PATH.exists():
+        PASTE_PATH.write_text("", encoding="utf-8")
+
+
+def append_paste_event(text: str, key: str, timestamp: float) -> None:
+    with closing(_paste_connection()) as db, db:
+        db.execute("INSERT INTO events (text, key, ts) VALUES (?, ?, ?)", (text, key, timestamp))
+
+
+def take_paste_events() -> list[dict[str, Any]]:
+    with closing(_paste_connection()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT text, key, ts FROM events ORDER BY id").fetchall()
+        db.execute("DELETE FROM events")
+    return [{"text": text, "key": key, "ts": ts} for text, key, ts in rows]
+
+
+def append_insertion_alert(message: str) -> None:
+    with closing(_paste_connection()) as db, db:
+        db.execute("INSERT INTO alerts (message) VALUES (?)", (message,))
+
+
+def pending_insertion_alerts() -> list[dict[str, Any]]:
+    with closing(_paste_connection()) as db:
+        rows = db.execute("SELECT id, message FROM alerts ORDER BY id").fetchall()
+    return [{"id": row[0], "message": row[1]} for row in rows]
+
+
+def acknowledge_insertion_alert(alert_id: int) -> None:
+    with closing(_paste_connection()) as db, db:
+        db.execute("DELETE FROM alerts WHERE id = ?", (alert_id,))
 
 # Legacy fixed keys kept only for migration from older data files.
 KEYS = list("qwrtyuidgk")
 LEGACY_KEY_MAP = {"e": "d", "o": "g", "p": "k"}
 
 HOTKEY_STATUS = "Hotkeys armed"
-PAGE_SIZE = 9
+PAGE_SIZE = 10
 
 DEFAULT_SHORTCUTS = {k: f"Ctrl+Alt+{k.upper()}" for k in KEYS}
 
@@ -41,7 +100,7 @@ _MOD_DISPLAY = {
     "ctrl": "Ctrl",
     "alt": "Alt",
     "shift": "Shift",
-    "cmd": "Cmd",
+    "cmd": "Win",
 }
 
 _MOD_ORDER = ("ctrl", "alt", "shift", "cmd")
@@ -271,6 +330,7 @@ def _blank_state() -> dict[str, Any]:
     pages, items = _default_shortcuts()
     return {
         "enabled": True,
+        "whats_new_seen": "",
         "active_page_id": pages[0]["id"],
         "pages": pages,
         "shortcuts": items,
@@ -299,31 +359,44 @@ def read_status() -> dict[str, Any]:
     return {"message": "Ready", "ts": 0}
 
 
+class StoreError(Exception):
+    """Data could not be read safely; the existing file must be preserved."""
+
+
 class Store:
     def __init__(self, path: Path = DATA_PATH) -> None:
         self.path = path
         self._lock = threading.RLock()
         self._data = _blank_state()
+        self._committed = deepcopy(self._data)
         self._mtime: float = 0.0
         self.load()
 
     def load(self) -> None:
         with self._lock:
-            if not self.path.exists():
+            try:
+                contents = self.path.read_text(encoding="utf-8")
+            except FileNotFoundError as exc:
+                if self._mtime:
+                    raise StoreError(f"WildKeys data is missing at {self.path}. No replacement file was created.") from exc
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self._data = _blank_state()
                 self._enforce_layout()
                 self._write()
                 self._mtime = self._file_mtime()
                 return
+            except (OSError, UnicodeError) as exc:
+                raise StoreError(f"Could not read WildKeys data at {self.path}. The file has not been overwritten.\n\n{exc}") from exc
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = _strict_json(contents)
+                if not isinstance(raw, dict):
+                    raise ValueError("Expected a JSON object")
                 self._data = self._normalize(raw)
                 self._enforce_layout()
                 self._mtime = self._file_mtime()
-            except (json.JSONDecodeError, OSError):
-                self._data = _blank_state()
-                self._enforce_layout()
+                self._committed = deepcopy(self._data)
+            except (ValueError, TypeError, OSError, AttributeError, KeyError, OverflowError) as exc:
+                raise StoreError(f"Could not read WildKeys data at {self.path}. The file has not been overwritten.\n\n{exc}") from exc
 
     def _is_used_slot(self, item: dict[str, Any]) -> bool:
         return not bool(item.get("placeholder", False))
@@ -463,11 +536,13 @@ class Store:
         return self._file_mtime()
 
     def _normalize(self, raw: dict[str, Any]) -> dict[str, Any]:
+        self._validate_data(raw)
         if "pages" not in raw or "shortcuts" not in raw:
             return self._migrate_from_legacy(raw)
 
         base = _blank_state()
         base["enabled"] = bool(raw.get("enabled", True))
+        base["whats_new_seen"] = str(raw.get("whats_new_seen") or "")
 
         pages_raw = raw.get("pages") or []
         shortcuts_raw = raw.get("shortcuts") or {}
@@ -562,6 +637,56 @@ class Store:
             }
         return base
 
+    @staticmethod
+    def _validate_data(raw: dict[str, Any]) -> None:
+        def validate_bool(container: dict[str, Any], key: str) -> None:
+            if key in container and not isinstance(container[key], bool):
+                raise ValueError(f"{key} must be true or false")
+
+        def validate_item(item: Any) -> None:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid shortcut entry")
+            validate_bool(item, "enabled")
+            validate_bool(item, "placeholder")
+            if "lines" in item:
+                lines = item["lines"]
+                if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
+                    raise ValueError("A shortcut's lines must be a list of text strings")
+                if item.get("placeholder", False) and lines:
+                    raise ValueError("A supposedly empty slot contains lines")
+
+        validate_bool(raw, "enabled")
+        if "armed_snapshot" in raw:
+            snapshot = raw["armed_snapshot"]
+            if not isinstance(snapshot, dict) or any(not isinstance(value, bool) for value in snapshot.values()):
+                raise ValueError("Invalid paused shortcut data")
+        if "pages" not in raw and "shortcuts" not in raw:
+            keys = raw.get("keys")
+            if not isinstance(keys, dict):
+                raise ValueError("Invalid legacy shortcut data")
+            for item in keys.values():
+                validate_item(item)
+            return
+        pages = raw.get("pages")
+        shortcuts = raw.get("shortcuts")
+        if not isinstance(pages, list) or not isinstance(shortcuts, (dict, list)):
+            raise ValueError("Invalid pages or shortcuts data")
+        for page in pages:
+            if not isinstance(page, dict) or not isinstance(page.get("shortcut_ids", []), list):
+                raise ValueError("Invalid page data")
+        entries = shortcuts.items() if isinstance(shortcuts, dict) else enumerate(shortcuts)
+        seen_ids: set[str] = set()
+        for key, item in entries:
+            validate_item(item)
+            if isinstance(shortcuts, list) and not item.get("id"):
+                raise ValueError("A shortcut is missing its ID")
+            sid = str(item.get("id") or key)
+            if sid in seen_ids:
+                raise ValueError("Duplicate shortcut ID")
+            seen_ids.add(sid)
+        if "armed_snapshot" in raw and not isinstance(raw["armed_snapshot"], dict):
+            raise ValueError("Invalid paused shortcut data")
+
     def _migrate_from_legacy(self, raw: dict[str, Any]) -> dict[str, Any]:
         data = _blank_state()
         data["enabled"] = bool(raw.get("enabled", True))
@@ -612,7 +737,26 @@ class Store:
         return data
 
     def _write(self) -> None:
+        try:
+            self._write_data()
+        except Exception:
+            self._data = deepcopy(self._committed)
+            raise
+        self._committed = deepcopy(self._data)
+
+    def _write_data(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self._mtime:
+            try:
+                current_mtime = self.path.stat().st_mtime
+                raw = _strict_json(self.path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise ValueError("Expected a JSON object")
+                self._validate_data(raw)
+                if current_mtime != self._mtime:
+                    raise ValueError("The data file changed since it was loaded")
+            except (ValueError, OSError, UnicodeError) as exc:
+                raise StoreError(f"Could not safely save WildKeys data at {self.path}. The existing file has not been overwritten.\n\n{exc}") from exc
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(self.path)
@@ -625,6 +769,12 @@ class Store:
     def is_enabled(self) -> bool:
         with self._lock:
             return bool(self._data.get("enabled", True))
+
+    def set_whats_new_seen(self, version: str) -> None:
+        with self._lock:
+            self.reload_if_changed()
+            self._data["whats_new_seen"] = version
+            self._write()
 
     def set_enabled(self, enabled: bool) -> dict[str, Any]:
         enabled = bool(enabled)
@@ -676,6 +826,23 @@ class Store:
             if page_id in ids:
                 self._data["active_page_id"] = page_id
                 self._write()
+
+    def move_shortcut(self, shortcut_id: str, target_id: str, after: bool = False) -> None:
+        with self._lock:
+            pages = self._data.get("pages", [])
+            ids = [sid for page in pages for sid in page.get("shortcut_ids", [])]
+            source = self._data.get("shortcuts", {}).get(shortcut_id)
+            if not source or source.get("placeholder") or shortcut_id not in ids or target_id not in ids:
+                raise ValueError("The shortcut or destination is no longer available")
+            if shortcut_id == target_id:
+                return
+            ids.remove(shortcut_id)
+            index = ids.index(target_id) + (1 if after else 0)
+            ids.insert(index, shortcut_id)
+            for offset, page in enumerate(pages):
+                page["shortcut_ids"] = ids[offset * PAGE_SIZE:(offset + 1) * PAGE_SIZE]
+            self._enforce_layout()
+            self._write()
 
     def create_page(self, title: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -734,11 +901,12 @@ class Store:
             item = self._data.get("shortcuts", {}).get(shortcut_id)
             if not item:
                 return
-            item["label"] = ""
-            item["lines"] = []
-            item["enabled"] = False
-            item["shortcut"] = ""
-            item["placeholder"] = True
+            if item.get("placeholder", False):
+                return
+            for page in self._data.get("pages", []):
+                page["shortcut_ids"] = [sid for sid in page.get("shortcut_ids", []) if sid != shortcut_id]
+            self._data["shortcuts"].pop(shortcut_id, None)
+            self._data.get("armed_snapshot", {}).pop(shortcut_id, None)
             self._enforce_layout()
             self._write()
 
@@ -827,6 +995,7 @@ class Store:
             item = self._data.get("shortcuts", {}).get(shortcut_id)
             if not item:
                 raise ValueError("Unknown shortcut")
+            item = deepcopy(item)
             if label is not None:
                 cleaned = str(label).strip()
                 if not cleaned:
@@ -854,8 +1023,15 @@ class Store:
                 item["shortcut"] = display
             if not str(item.get("shortcut") or "").strip():
                 item["shortcut"] = self._next_free_shortcut(current_id=shortcut_id)
-            item["enabled"] = True
+            if item.get("placeholder", False):
+                desired_enabled = True if enabled is None else bool(enabled)
+                if not self._data.get("enabled", True):
+                    self._data.setdefault("armed_snapshot", {})[shortcut_id] = desired_enabled
+                    item["enabled"] = False
+                else:
+                    item["enabled"] = desired_enabled
             item["placeholder"] = False
+            self._data["shortcuts"][shortcut_id] = item
             self._enforce_layout()
             self._write()
             return deepcopy(self._data)
